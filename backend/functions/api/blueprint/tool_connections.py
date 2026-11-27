@@ -28,42 +28,26 @@ from api.blueprint import api_center_catalog, connection_manager as cm, mcp_clie
 
 logger = logging.getLogger(__name__)
 
+_USER_SUPPLIED_MODES = {"apikey"}
+_DEFAULT_HEADER = "Authorization"
+_HEADER_OVERRIDES: dict[str, str] = {
+    # tool_id -> header name, only for tools that don't use Authorization,
+    # e.g. "some-tool": "x-api-key"
+}
+
+
+def _auth_mode(tool_id: str) -> str:
+    api = api_center_catalog.get_api_asset(tool_id)
+    return (api_center_catalog._custom_props(api).get("foundryauthmode") or "none").strip().lower()
 
 class SchemaValidationError(Exception):
     """Raised when a tool's declared schema is malformed, or submitted
     values don't satisfy it."""
 
-
 def get_header_map(tool_id: str) -> dict[str, str]:
-    """
-    Optional admin-declared mapping of connectionschema field keys to the
-    raw HTTP header this backend should send that field's value under for a
-    LIVE discovery call made with values the user just typed in (before
-    they're handed off to become a Foundry connection's stored credentials).
-
-    Custom property `connectionheadermap`, JSON object e.g.
-    {"token": "Authorization", "dbPassword": "x-db-password"}. If the
-    target header is exactly "Authorization" the submitted value is sent as
-    `Bearer <value>`; any other header name is sent as the raw value. This
-    is the same "admin declares the convention once per connector type"
-    shape as `foundryfunctionkeyenvvar` for shared auth — nothing about a
-    specific tool's operations or schema is hardcoded here, only how one
-    already-admin-defined field maps onto a transport header.
-
-    Returns {} (not None) when undeclared — callers treat that as "this
-    connector doesn't support pre-registration discovery yet", not an error.
-    """
-    api = api_center_catalog.get_api_asset(tool_id)
-    raw = api_center_catalog._custom_props(api).get("connectionheadermap")
-    if not raw:
+    if _auth_mode(tool_id) not in _USER_SUPPLIED_MODES:
         return {}
-    try:
-        parsed = json.loads(raw) if isinstance(raw, str) else raw
-    except (TypeError, ValueError) as exc:
-        raise SchemaValidationError(f"Tool '{tool_id}' has an invalid connectionheadermap: {exc}") from exc
-    if not isinstance(parsed, dict):
-        raise SchemaValidationError(f"Tool '{tool_id}' connectionheadermap must be a JSON object")
-    return parsed
+    return {"apikey": _HEADER_OVERRIDES.get(tool_id, _DEFAULT_HEADER)}   
 
 
 def _values_to_headers(values: dict[str, str], header_map: dict[str, str]) -> dict[str, str]:
@@ -96,19 +80,10 @@ def discover_with_values(tool_id: str, values: dict[str, Any]) -> list[dict[str,
 
 
 def get_connection_schema(tool_id: str) -> list[dict]:
-    """[] means the tool is pre-wired (e.g. SharePoint via managed
-    identity) — nothing for the user to fill in."""
-    api = api_center_catalog.get_api_asset(tool_id)
-    raw = api_center_catalog._custom_props(api).get("connectionschema")
-    if not raw:
+    if _auth_mode(tool_id) not in _USER_SUPPLIED_MODES:
         return []
-    try:
-        schema = json.loads(raw) if isinstance(raw, str) else raw
-    except (TypeError, ValueError) as exc:
-        raise SchemaValidationError(f"Tool '{tool_id}' has an invalid connectionschema: {exc}") from exc
-    if not isinstance(schema, list):
-        raise SchemaValidationError(f"Tool '{tool_id}' connectionschema must be a JSON array")
-    return schema
+    return [{"key": "apikey", "label": "API key / access token",
+             "type": "password", "required": True}]
 
 
 def validate_values(schema: list[dict], values: dict[str, Any]) -> dict[str, str]:
@@ -175,6 +150,10 @@ def create_tool_connection(tool_id: str, owner_email: str, values: dict[str, Any
         f"{cm._ARM_BASE}{project_resource_id}/connections/{connection_name}"
         f"?api-version={cm._ARM_CONNECTIONS_API_VERSION}"
     )
+    header = get_header_map(tool_id)["apikey"]
+    secret = cleaned["apikey"]
+    stored = f"Bearer {secret}" if header.lower() == "authorization" else secret
+
     body = {
         "name": connection_name,
         "type": "Microsoft.MachineLearningServices/workspaces/connections",
@@ -183,7 +162,7 @@ def create_tool_connection(tool_id: str, owner_email: str, values: dict[str, Any
             "category": "RemoteTool",
             "target": server_url,
             "isSharedToAll": False,  # scoped to this one user's agents only
-            "credentials": {"keys": cleaned},
+            "credentials": {"keys": {header: stored}},
             "metadata": {"toolId": tool_id, "owner": owner_email},
         },
     }
