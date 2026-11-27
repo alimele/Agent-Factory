@@ -71,7 +71,14 @@ def _custom_props(entity) -> dict:
 
 def _is_mcp(api) -> bool:
     kind = (_properties(api).get("kind") or "").strip().lower()
-    return kind in _MCP_KINDS
+    if kind in _MCP_KINDS:
+        return True
+    # Fallback: some API Center instances/CLI versions reject --type mcp on
+    # `az apic api create`, so bulk-imported MCP servers land with native
+    # kind="rest" even though they're real MCP servers. `mcptransport`
+    # (sse/streamable) is only ever set on actual MCP entries — its mere
+    # presence is treated as "this is MCP" regardless of native kind.
+    return bool(_custom_props(api).get("mcptransport"))
 
 
 def tools_for_department(department: str) -> dict[str, dict]:
