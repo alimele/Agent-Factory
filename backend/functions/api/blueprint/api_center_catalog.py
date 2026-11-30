@@ -447,6 +447,13 @@ def _get_foundry_openapi_tool(client: ApiCenterMgmtClient, api_name: str, api) -
     }
 
 
+def auth_mode_for(tool_id: str) -> str:
+    """Normalized foundryauthmode for one tool — the single thing
+    tool_discovery.py needs to decide which of its three discovery paths
+    applies (see that module's docstring)."""
+    return normalize_auth_mode(_custom_props(get_api_asset(tool_id)).get("foundryauthmode"))
+
+
 def tool_risk(tool_id: str) -> str:
     """The server's own `risk` custom property, independent of department —
     used as the fallback risk for any operation without an `operationrisk`

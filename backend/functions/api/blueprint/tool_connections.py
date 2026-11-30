@@ -13,9 +13,18 @@ Two different things, easy to conflate:
     our own Table Storage.
 
 This module handles the second half: reading a tool's declared
-`connectionschema`, validating user input against it, and creating a
-connection scoped to (tool, requester) carrying those values as
-connection credentials.
+`connectionschema` (get_connection_schema — an admin-declared JSON array of
+field definitions, different per connector, nothing hardcoded), validating
+user input against it, and creating a connection scoped to (tool,
+requester) carrying those values as connection credentials — optionally
+renamed per field via `connectionheadermap` (get_header_map) so they reach
+the target server as the right headers.
+
+oauth2-user-delegated is the auth mode that's expected to need this; the
+admin-shared modes (apikey, oauth2-shared, managed-identity,
+agent-identity) typically won't declare a connectionschema at all, since
+there's nothing for an individual user to supply. But this module itself
+makes no auth-mode decision — it only reads what's declared.
 """
 from __future__ import annotations
 
@@ -28,33 +37,79 @@ from api.blueprint import api_center_catalog, connection_manager as cm, mcp_clie
 
 logger = logging.getLogger(__name__)
 
-# oauth2-user-delegated is the ONLY mode that needs a per-user connection:
-# apikey/oauth2-shared/managed-identity/agent-identity are admin-shared
-# (one Foundry project connection via foundryconnectionid, set once, used by
-# everyone — see api_center_catalog.ADMIN_SHARED_AUTH_MODES), and none/
-# custom don't involve a Foundry connection at all. Pulling this from
-# api_center_catalog keeps a single source of truth for which modes mean
-# what, instead of a second hardcoded set drifting out of sync with it.
-_USER_SUPPLIED_MODES = api_center_catalog.USER_DELEGATED_AUTH_MODES
-_DEFAULT_HEADER = "Authorization"
-_HEADER_OVERRIDES: dict[str, str] = {
-    # tool_id -> header name, only for tools that don't use Authorization,
-    # e.g. "some-tool": "x-api-key"
-}
-
-
 def _auth_mode(tool_id: str) -> str:
-    api = api_center_catalog.get_api_asset(tool_id)
-    return api_center_catalog.normalize_auth_mode(api_center_catalog._custom_props(api).get("foundryauthmode"))
+    return api_center_catalog.auth_mode_for(tool_id)
+
 
 class SchemaValidationError(Exception):
-    """Raised when a tool's declared schema is malformed, or submitted
-    values don't satisfy it."""
+    """Raised when a tool's declared schema (or header map) is malformed,
+    or submitted values don't satisfy it."""
+
+
+def get_connection_schema(tool_id: str) -> list[dict]:
+    """
+    The entire per-tool connection form — a JSON array of
+    {"key", "label", "type", "required"?, "default"?} field objects (see
+    ConnectionField in frontend/src/api.ts) declared once by an admin as
+    this tool's `connectionschema` custom property. Nothing about a
+    specific tool's fields is hardcoded here: a Postgres connector might
+    declare host/port/user/password, a token-based one a single field —
+    this only reads and validates the shape an admin already chose.
+
+    Returns [] when undeclared — "this tool takes no per-user connection
+    values (yet)", not an error. In practice the admin-shared auth modes
+    (apikey/oauth2-shared/managed-identity/agent-identity) will usually
+    have nothing declared here, since there's nothing for an individual
+    user to supply — but that falls out of what the admin actually
+    declared, not a hardcoded auth-mode check in this function.
+    """
+    api = api_center_catalog.get_api_asset(tool_id)
+    raw = api_center_catalog._custom_props(api).get("connectionschema")
+    if not raw:
+        return []
+    try:
+        schema = json.loads(raw) if isinstance(raw, str) else raw
+    except (TypeError, ValueError) as exc:
+        raise SchemaValidationError(f"Tool '{tool_id}' has an invalid connectionschema: {exc}") from exc
+    if not isinstance(schema, list):
+        raise SchemaValidationError(f"Tool '{tool_id}' connectionschema must be a JSON array")
+    for field in schema:
+        if not isinstance(field, dict) or not field.get("key"):
+            raise SchemaValidationError(f"Tool '{tool_id}' connectionschema field is missing a 'key': {field}")
+    return schema
+
 
 def get_header_map(tool_id: str) -> dict[str, str]:
-    if _auth_mode(tool_id) not in _USER_SUPPLIED_MODES:
+    """
+    Optional admin-declared mapping of connectionschema field keys to the
+    raw HTTP header each one's value should be sent under — used both for
+    a LIVE discovery call made with values the user just typed in
+    (discover_with_values) and for naming that field's stored credential
+    in the resulting Foundry connection (create_tool_connection), so a
+    later agent run forwards it as the same header.
+
+    Custom property `connectionheadermap`, JSON object e.g.
+    {"token": "Authorization", "dbPassword": "x-db-password"}. A target
+    header of exactly "Authorization" gets the value sent as
+    `Bearer <value>`; any other header name gets the raw value.
+
+    Returns {} (not None) when undeclared — callers treat that as "this
+    connector's fields aren't wired to specific headers yet": live
+    pre-registration discovery is skipped (the connection itself still
+    succeeds — see create_tool_connection), and each field falls back to
+    being stored under its own schema key.
+    """
+    api = api_center_catalog.get_api_asset(tool_id)
+    raw = api_center_catalog._custom_props(api).get("connectionheadermap")
+    if not raw:
         return {}
-    return {"token": _HEADER_OVERRIDES.get(tool_id, _DEFAULT_HEADER)}
+    try:
+        parsed = json.loads(raw) if isinstance(raw, str) else raw
+    except (TypeError, ValueError) as exc:
+        raise SchemaValidationError(f"Tool '{tool_id}' has an invalid connectionheadermap: {exc}") from exc
+    if not isinstance(parsed, dict):
+        raise SchemaValidationError(f"Tool '{tool_id}' connectionheadermap must be a JSON object")
+    return parsed
 
 
 def _values_to_headers(values: dict[str, str], header_map: dict[str, str]) -> dict[str, str]:
@@ -65,6 +120,20 @@ def _values_to_headers(values: dict[str, str], header_map: dict[str, str]) -> di
             continue
         headers[header_name] = f"Bearer {value}" if header_name.lower() == "authorization" else str(value)
     return headers
+
+
+def _credentials_for_storage(cleaned: dict[str, str], header_map: dict[str, str]) -> dict[str, str]:
+    """Every submitted field becomes one stored Foundry connection
+    credential: a field the admin mapped to a header name
+    (connectionheadermap) is stored under that header name, with the same
+    Authorization->Bearer convention _values_to_headers uses for live
+    discovery, so an agent run can forward it unchanged; any field with no
+    declared mapping falls back to its own schema key."""
+    result = dict(_values_to_headers(cleaned, header_map))
+    for key, value in cleaned.items():
+        if key not in header_map:
+            result[key] = value
+    return result
 
 
 def discover_with_values(tool_id: str, values: dict[str, Any]) -> list[dict[str, Any]]:
@@ -86,13 +155,6 @@ def discover_with_values(tool_id: str, values: dict[str, Any]) -> list[dict[str,
     server_url = mcp_config["server_url"]
     transport = mcp_config.get("transport", "streamable")
     return mcp_client.discover_tools(server_url, auth_headers=headers, transport=transport)
-
-
-def get_connection_schema(tool_id: str) -> list[dict]:
-    if _auth_mode(tool_id) not in _USER_SUPPLIED_MODES:
-        return []
-    return [{"key": "token", "label": "API key / access token",
-             "type": "password", "required": True}]
 
 
 def validate_values(schema: list[dict], values: dict[str, Any]) -> dict[str, str]:
@@ -136,18 +198,21 @@ def create_tool_connection(tool_id: str, owner_email: str, values: dict[str, Any
     """
     schema = get_connection_schema(tool_id)
     if not schema:
-        # get_connection_schema() only returns fields for
-        # USER_DELEGATED_AUTH_MODES (oauth2-user-delegated) — every other
-        # mode gets []. apikey/oauth2-shared/managed-identity/agent-identity
-        # are admin-shared: there's deliberately nothing for an individual
-        # user to submit, so say so plainly rather than with the generic
-        # message below. "none"/"custom" simply don't use a per-user
-        # connection at all.
+        # Nothing declared in connectionschema for this tool. Give a more
+        # specific reason where we can: admin-shared modes deliberately
+        # have nothing for a user to submit; oauth2-user-delegated tools DO
+        # need one, so an empty schema there means an admin simply hasn't
+        # declared it yet, not that the tool doesn't need it.
         auth_mode = _auth_mode(tool_id)
         if auth_mode in api_center_catalog.ADMIN_SHARED_AUTH_MODES:
             raise SchemaValidationError(
                 f"Tool '{tool_id}' uses the admin-shared auth mode '{auth_mode}' and does not "
                 "take a per-user connection; contact your administrator if it needs one."
+            )
+        if auth_mode in api_center_catalog.USER_DELEGATED_AUTH_MODES:
+            raise SchemaValidationError(
+                f"Tool '{tool_id}' needs a per-user connection, but no connectionschema has "
+                "been declared for it yet; ask your administrator to configure one."
             )
         raise SchemaValidationError(f"Tool '{tool_id}' takes no user-supplied connection values")
     cleaned = validate_values(schema, values)
@@ -157,11 +222,12 @@ def create_tool_connection(tool_id: str, owner_email: str, values: dict[str, Any
     # registered a deployment for this tool type yet.
     server_url = api_center_catalog.get_foundry_tool(tool_id)["mcp"]["server_url"]
 
+    header_map = get_header_map(tool_id)
     operations: list[dict[str, Any]] = []
     discovery_status = "not_configured"
     try:
         operations = discover_with_values(tool_id, cleaned)
-        discovery_status = "discovered" if get_header_map(tool_id) else "not_configured"
+        discovery_status = "discovered" if header_map else "not_configured"
     except (mcp_client.MCPDiscoveryError, PermissionError) as exc:
         logger.warning("Operation discovery failed for tool=%s owner=%s: %s", tool_id, owner_email, exc)
         discovery_status = "failed"
@@ -172,9 +238,10 @@ def create_tool_connection(tool_id: str, owner_email: str, values: dict[str, Any
         f"{cm._ARM_BASE}{project_resource_id}/connections/{connection_name}"
         f"?api-version={cm._ARM_CONNECTIONS_API_VERSION}"
     )
-    header = get_header_map(tool_id)["token"]
-    secret = cleaned["token"]
-    stored = f"Bearer {secret}" if header.lower() == "authorization" else secret
+    # Every field the user just submitted — however many the admin declared
+    # in connectionschema — becomes one stored credential key, not just a
+    # single hardcoded one.
+    credential_keys = _credentials_for_storage(cleaned, header_map)
 
     body = {
         "name": connection_name,
@@ -184,7 +251,7 @@ def create_tool_connection(tool_id: str, owner_email: str, values: dict[str, Any
             "category": "RemoteTool",
             "target": server_url,
             "isSharedToAll": False,  # scoped to this one user's agents only
-            "credentials": {"keys": {header: stored}},
+            "credentials": {"keys": credential_keys},
             "metadata": {"toolId": tool_id, "owner": owner_email},
         },
     }

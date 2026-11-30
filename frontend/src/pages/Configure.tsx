@@ -238,8 +238,9 @@ export default function Configure() {
 
                     {discovery?.status === "not_configured" && (
                       <div className="notice">
-                        Connected — an administrator still needs to enable live operation discovery for{" "}
-                        {t.displayName} (declare a connectionheadermap) before individual operations can be listed here.
+                        {t.displayName} uses a shared, admin-managed connection that can't be checked live —{" "}
+                        an administrator still needs to declare its allowed operations before they can be
+                        selected here{discovery.error ? `: ${discovery.error}` : "."}
                       </div>
                     )}
 
