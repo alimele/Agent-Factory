@@ -22,8 +22,8 @@ this codebase, are:
 Two different discovery paths, matching the two auth models in the task:
 
   - Shared ("organisation admin configures credentials once"): the server
-    uses `foundryauthmode=functionkey` or `anonymous`, so this backend can
-    call `tools/list` itself, with no per-user action required. See
+    uses `foundryauthmode=none` or `custom`, so this backend can call
+    `tools/list` itself, with no per-user action required. See
     api_center_catalog.get_mcp_discovery_target().
   - Individual (OAuth / user-supplied credentials): discovery happens as a
     side effect of the user submitting the dynamic connection form —
@@ -55,7 +55,16 @@ def apply_governance(tool_id: str, discovered: list[dict]) -> list[dict]:
     back to the server's own whole-tool risk).
     """
     allowlist = api_center_catalog.operations_allowlist(tool_id)
-    risk_overrides = api_center_catalog.operation_risk_overrides(tool_id)
+    # Admin-declared overrides are raw JSON (operationrisk) and not
+    # necessarily one of low/medium/high/critical — normalize each value
+    # the same fail-safe way as the server's own whole-tool `risk` property,
+    # so a typo'd or unset override can never read as "unknown" (which
+    # policy/rules.py treats very differently from a deliberately-set risk)
+    # or as a falsely-reassuring low risk.
+    risk_overrides = {
+        name: api_center_catalog.normalize_risk(value)
+        for name, value in api_center_catalog.operation_risk_overrides(tool_id).items()
+    }
     fallback_risk = api_center_catalog.tool_risk(tool_id)
 
     operations = []
@@ -87,15 +96,15 @@ def discover_operations(tool_id: str) -> dict:
           shared-auth server configured but unreachable/misconfigured.
     """
     try:
-        server_url, headers = api_center_catalog.get_mcp_discovery_target(tool_id)
+        server_url, headers, transport = api_center_catalog.get_mcp_discovery_target(tool_id)
     except ValueError:
-        # "connection" auth mode (or any mode this backend can't resolve
-        # alone) — not an error, just means discovery needs the user's own
-        # connection step first (tool_connections.py).
+        # A connection-based auth mode (or any mode this backend can't
+        # resolve alone) — not an error, just means discovery needs the
+        # user's own connection step first (tool_connections.py).
         return {"status": "needs_connection", "operations": []}
 
     try:
-        discovered = mcp_client.discover_tools(server_url, auth_headers=headers)
+        discovered = mcp_client.discover_tools(server_url, auth_headers=headers, transport=transport)
     except PermissionError as exc:
         return {"status": "needs_connection", "operations": [], "error": str(exc)}
     except mcp_client.MCPDiscoveryError as exc:

@@ -152,6 +152,19 @@ def _build_tools(blueprint: AgentBlueprint, tool_connections: dict[str, str] | N
             mcp = config.get("mcp")
             if not isinstance(mcp, dict):
                 raise ValueError(f"API Center tool '{tool_id}' did not resolve to a supported MCP definition")
+            resolved_connection_id = tool_connections.get(tool_id) or mcp.get("project_connection_id")
+            # oauth2-user-delegated tools (api_center_catalog.py's
+            # requires_connection) have no admin-shared foundryconnectionid
+            # by design — their connection only exists once the user has
+            # connected via tool_connections.py (the `tool_connections`
+            # override above). Catch the "never connected" case here, at
+            # the point an agent would actually be built, rather than
+            # silently creating an agent with no auth on that tool.
+            if mcp.get("requires_connection") and not resolved_connection_id:
+                raise ValueError(
+                    f"Tool '{tool_id}' requires a per-user connection before an agent can be "
+                    "created — connect it on the Tools tab first."
+                )
             tools.append(
                 MCPTool(
                     server_label=mcp["server_label"],
@@ -163,7 +176,7 @@ def _build_tools(blueprint: AgentBlueprint, tool_connections: dict[str, str] | N
                     # Requirement: "the agent receives only the operations
                     # explicitly selected and approved by the user."
                     allowed_tools=selection.operations,
-                    project_connection_id=tool_connections.get(tool_id) or mcp.get("project_connection_id"),
+                    project_connection_id=resolved_connection_id,
                     headers=mcp.get("headers"),
                 )
             )

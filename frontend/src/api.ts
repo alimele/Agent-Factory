@@ -75,6 +75,9 @@ export interface CatalogItem {
   kind?: string;
   risk?: string;
   requiresConnection?: boolean;
+  authMode?: string;
+  transport?: string;
+  provider?: string;
 }
 
 export interface ToolConnectionField {

@@ -180,7 +180,20 @@ def blueprint_catalog(req: func.HttpRequest) -> func.HttpResponse:
             {"id": k, "displayName": v["display_name"]} for k, v in knowledge.items()
         ],
         "tools": [
-            {"id": k, "displayName": v["display_name"], "description": v.get("description"), "capabilities": v.get("capabilities", []), "accessMode": v.get("access_mode", "read_write"), "risk": v.get("risk"), "requiresConnection": v.get("requires_connection", False), "kind": v.get("kind")} for k, v in tools.items()
+            {
+                "id": k,
+                "displayName": v["display_name"],
+                "description": v.get("description"),
+                "capabilities": v.get("capabilities", []),
+                "accessMode": v.get("access_mode", "read_write"),
+                "risk": v.get("risk"),
+                "requiresConnection": v.get("requires_connection", False),
+                "kind": v.get("kind"),
+                "authMode": v.get("auth_mode"),
+                "transport": v.get("transport"),
+                "provider": v.get("provider"),
+            }
+            for k, v in tools.items()
         ],
         "audiences": [{"id": k} for k in AUDIENCES.keys() if k == own_audience_id],
     })

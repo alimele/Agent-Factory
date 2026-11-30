@@ -8,6 +8,7 @@ import { getCatalogForDepartment, getToolOperations, saveAgent } from "../api";
 type Tab = "knowledge" | "tools" | "behavior" | "security";
 
 const WRITE_RISKS = new Set(["medium", "high", "critical"]);
+const TOOLS_PER_PAGE = 20; // 4 columns x 5 rows, see .toolsGrid in theme.css
 
 export default function Configure() {
   const { instance } = useMsal();
@@ -29,6 +30,7 @@ export default function Configure() {
   const [connectingTool, setConnectingTool] = useState<{ id: string; name: string } | null>(null);
   const [expandedToolId, setExpandedToolId] = useState<string | null>(null);
   const [discoveringToolId, setDiscoveringToolId] = useState<string | null>(null);
+  const [toolsPage, setToolsPage] = useState(0);
 
   const operationsFor = (toolId: string) => toolSelections.find((s) => s.serverId === toolId)?.operations ?? [];
 
@@ -125,6 +127,14 @@ export default function Configure() {
   const tools = catalog?.tools ?? [];
   const audiences = catalog?.audiences ?? [];
 
+  const toolsPageCount = Math.max(1, Math.ceil(tools.length / TOOLS_PER_PAGE));
+  const currentToolsPage = Math.min(toolsPage, toolsPageCount - 1);
+  const pagedTools = tools.slice(currentToolsPage * TOOLS_PER_PAGE, (currentToolsPage + 1) * TOOLS_PER_PAGE);
+
+  useEffect(() => {
+    setToolsPage(0);
+  }, [catalog]);
+
   const tabs: { id: Tab; label: string; count: number }[] = [
     { id: "knowledge", label: "Knowledge", count: selectedKnowledgeIds.length },
     { id: "tools", label: "Tools", count: toolSelections.reduce((n, s) => n + s.operations.length, 0) },
@@ -169,18 +179,24 @@ export default function Configure() {
       )}
 
       {!loading && tab === "tools" && (
-        <div className="catalog schematicCard">
+        <div className="schematicCard">
           {tools.length === 0 && (
             <div className="emptyState"><strong>No approved tools yet</strong><p>for {coreDraft.department}.</p></div>
           )}
-          {tools.map((t) => {
+          {tools.length > 0 && (
+            <small style={{ display: "block", marginBottom: 10 }}>
+              {tools.length} approved tool{tools.length === 1 ? "" : "s"} for {coreDraft.department}
+            </small>
+          )}
+          <div className="toolsGrid">
+          {pagedTools.map((t) => {
             const opsSelected = operationsFor(t.id);
             const connected = !!toolConnections[t.id];
             const expanded = expandedToolId === t.id;
             const discovery = toolDiscovery[t.id];
             return (
-              <div key={t.id} className="toolGroup">
-                <div className="row" style={{ cursor: "pointer" }} onClick={() => handleToolExpand(t)}>
+              <div key={t.id} className={`toolCard ${expanded ? "isExpanded" : ""}`}>
+                <div className="toolCardHead" style={{ cursor: "pointer" }} onClick={() => handleToolExpand(t)}>
                   <span className={`check ${opsSelected.length > 0 ? "on" : ""}`}>{opsSelected.length > 0 ? "✓" : ""}</span>
                   <div className="rowMain">
                     <b>{t.displayName}</b>
@@ -188,19 +204,23 @@ export default function Configure() {
                     {t.capabilities && t.capabilities.length > 0 && (
                       <small>Capabilities: {t.capabilities.join(" · ")}</small>
                     )}
-                    <small>
-                      {t.kind?.toUpperCase() ?? "TOOL"} ·{" "}
-                      {t.accessMode === "read_only" ? "Read only" : "Can make changes"}
-                    </small>
                   </div>
-                  {opsSelected.length > 0 && <span className="pill">{opsSelected.length} operation(s)</span>}
-                  {connected && <span className="pill">Connected</span>}
-                  {t.risk && <span className="pill">{t.risk} risk</span>}
                   <span aria-hidden>{expanded ? "▲" : "▼"}</span>
                 </div>
 
+                <div className="toolCardBadges">
+                  <span className="pill">{t.kind?.toUpperCase() ?? "TOOL"}</span>
+                  <span className="pill">{t.accessMode === "read_only" ? "Read only" : "Can make changes"}</span>
+                  {t.provider && <span className="pill">{t.provider}</span>}
+                  {t.transport && <span className="pill">{t.transport.toUpperCase()}</span>}
+                  {t.authMode && <span className="pill">{t.authMode}</span>}
+                  {t.risk && <span className="pill">{t.risk} risk</span>}
+                  {opsSelected.length > 0 && <span className="pill">{opsSelected.length} operation(s)</span>}
+                  {connected && <span className="pill">Connected</span>}
+                </div>
+
                 {expanded && (
-                  <div className="toolOperations" style={{ paddingLeft: 36, paddingBottom: 12 }}>
+                  <div className="toolOperations" style={{ paddingTop: 8 }}>
                     {discoveringToolId === t.id && <small>Discovering operations on {t.displayName}…</small>}
 
                     {discovery?.status === "needs_connection" && (
@@ -257,6 +277,29 @@ export default function Configure() {
               </div>
             );
           })}
+          </div>
+
+          {toolsPageCount > 1 && (
+            <div className="toolsPagination">
+              <button
+                type="button"
+                className="btn"
+                disabled={currentToolsPage === 0}
+                onClick={() => setToolsPage(currentToolsPage - 1)}
+              >
+                Previous
+              </button>
+              <small>Page {currentToolsPage + 1} of {toolsPageCount}</small>
+              <button
+                type="button"
+                className="btn"
+                disabled={currentToolsPage >= toolsPageCount - 1}
+                onClick={() => setToolsPage(currentToolsPage + 1)}
+              >
+                Next
+              </button>
+            </div>
+          )}
         </div>
       )}
 

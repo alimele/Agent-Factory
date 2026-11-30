@@ -27,6 +27,59 @@ _SPEC_CACHE_TTL_SECONDS = int(os.environ.get("APICENTER_SPEC_CACHE_TTL", "600"))
 # See the module docstring CAVEAT — confirm against a real registered asset.
 _MCP_KINDS = {"mcp", "mcpserver", "mcp_server", "modelcontextprotocol"}
 
+# foundryauthmode values that resolve to a Foundry project connection id
+# (set once by an admin on the API Center asset as `foundryconnectionid`),
+# as opposed to "none" (no auth) or "custom" (this app's own env-var
+# header). Split in two because they're validated differently:
+#  - ADMIN_SHARED_AUTH_MODES: one connection, shared by every user of the
+#    tool — `foundryconnectionid` is required at import/approval time.
+#  - USER_DELEGATED_AUTH_MODES: each user gets their own connection,
+#    created on demand via tool_connections.py; `foundryconnectionid`
+#    being unset here is normal, not a misconfiguration.
+ADMIN_SHARED_AUTH_MODES = {"apikey", "oauth2-shared", "managed-identity", "agent-identity"}
+USER_DELEGATED_AUTH_MODES = {"oauth2-user-delegated"}
+CONNECTION_AUTH_MODES = ADMIN_SHARED_AUTH_MODES | USER_DELEGATED_AUTH_MODES
+_KNOWN_AUTH_MODES = CONNECTION_AUTH_MODES | {"none", "custom"}
+
+_RISK_LEVELS = {"low", "medium", "high", "critical"}
+_ACCESS_MODES = {"read_only", "read_write"}
+
+
+def normalize_auth_mode(value: Any) -> str:
+    """Default for a missing value is "none" (no auth), never "anonymous"
+    (the old registry's spelling). An unrecognized non-empty value is
+    logged and also treated as "none" — fail-safe, since guessing a
+    stronger auth mode than what's actually configured could silently
+    send real requests with no credentials attached under the wrong
+    assumption that something else was handling auth."""
+    v = (value or "").strip().lower()
+    if not v:
+        return "none"
+    if v not in _KNOWN_AUTH_MODES:
+        logger.warning("Unknown foundryauthmode '%s' — treating as 'none'", value)
+        return "none"
+    return v
+
+
+def normalize_risk(value: Any) -> str:
+    """The loader seeds every bulk-imported server's `risk` as
+    "unclassified" pending admin review; anything outside the real
+    low/medium/high/critical scale (including "unclassified" itself) is
+    treated as "high" — fail-safe, since a server nobody has reviewed yet
+    must never be silently treated as low-risk."""
+    v = (value or "").strip().lower()
+    return v if v in _RISK_LEVELS else "high"
+
+
+def normalize_access_mode(value: Any) -> str:
+    """"unclassified" (the loader's seed value) or anything else outside
+    read_only/read_write is treated as read_write — fail-safe, since
+    assuming a tool is read-only when it hasn't actually been classified
+    could let a write-capable tool slip past read-only-agent-type checks."""
+    v = (value or "").strip().lower()
+    return v if v in _ACCESS_MODES else "read_write"
+
+
 _client: Optional[ApiCenterMgmtClient] = None
 
 
@@ -97,8 +150,16 @@ def tools_for_department(department: str) -> dict[str, dict]:
         for api in apis:
             props = _custom_props(api)
             depts = props.get("department") or []
+            # The schema declares `department` as a list, but a value typed
+            # directly (CLI/portal) without the JSON array syntax lands as a
+            # plain string — `department in depts` would then silently do a
+            # substring match instead of membership. Normalize to a list
+            # first so both shapes compare the same way.
+            if isinstance(depts, str):
+                depts = [depts] if depts else []
             ready = props.get("agentfactoryready") is True
             if department in depts and ready:
+                auth_mode = normalize_auth_mode(props.get("foundryauthmode"))
                 result[api.name] = {
                     "display_name": _properties(api).get("title", api.name),
                     "description": (
@@ -112,13 +173,23 @@ def tools_for_department(department: str) -> dict[str, dict]:
                         for item in str(props.get("toolcapabilities", "")).split(";")
                         if item.strip()
                     ],
-                    "access_mode": (
-                        props.get("toolaccessmode") or "read_write"
-                    ).strip().lower(),
+                    "access_mode": normalize_access_mode(props.get("toolaccessmode")),
                     "department": depts,
-                    "risk": props.get("risk", "medium"),
+                    "risk": normalize_risk(props.get("risk")),
                     "kind": "mcp" if _is_mcp(api) else "openapi",
-                    "requires_connection": bool(props.get("connectionschema")),
+                    # oauth2-user-delegated needs a connection even before an
+                    # admin has declared a connectionschema (the loader never
+                    # sets one), since the per-user connection IS the point
+                    # of that auth mode — connectionschema alone (e.g. a
+                    # customer-supplied DB password) is the other, unrelated
+                    # reason a tool might need one.
+                    "requires_connection": (
+                        auth_mode in USER_DELEGATED_AUTH_MODES
+                        or bool(props.get("connectionschema"))
+                    ),
+                    "auth_mode": auth_mode,
+                    "transport": (props.get("mcptransport") or "streamable").strip().lower(),
+                    "provider": props.get("provider") or "",
                 }
     except HttpResponseError:
         logger.exception("API Center list failed for department=%s", department)
@@ -139,6 +210,47 @@ def get_api_asset(api_name: str):
         )
     except ResourceNotFoundError:
         raise ValueError(f"API Center asset '{api_name}' not found")
+
+def update_api_custom_properties(tool_id: str, updates: dict[str, Any]) -> None:
+    """
+    Merges `updates` into an API Center asset's custom_properties and
+    writes it back with a full create_or_update (the SDK has no partial
+    patch for custom_properties, so title/kind/description/summary are
+    read back and re-sent unchanged). Used by the admin approve/promote
+    action (api/admin/routes.py) to set toolaccessmode, risk, department
+    and agentfactoryready on a bulk-imported server once a catalog admin
+    has validated it — never called from any read path.
+    """
+    from azure.mgmt.apicenter.models import Api, ApiProperties
+
+    client = _get_client()
+    api = get_api_asset(tool_id)
+    props = _properties(api)
+    merged = dict(_custom_props(api))
+    merged.update(updates)
+    resource = Api(
+        properties=ApiProperties(
+            title=props.get("title", tool_id),
+            kind=props.get("kind", "mcp"),
+            description=props.get("description"),
+            summary=props.get("summary"),
+            custom_properties=merged,
+        )
+    )
+    client.apis.create_or_update(
+        resource_group_name=_RESOURCE_GROUP,
+        service_name=_SERVICE_NAME,
+        workspace_name=_WORKSPACE_NAME,
+        api_name=tool_id,
+        resource=resource,
+    )
+    # Both caches can now hold stale data for this tool (department
+    # membership/risk/access-mode for the list cache, nothing spec-related
+    # for the spec cache, but it's cheap to drop both rather than reason
+    # about which keys are affected).
+    _tool_cache.clear()
+    _spec_cache.pop(tool_id, None)
+
 
 def approved_tool_ids(department: str) -> set[str]:
     """Used by policy/catalogs.py's approved_tool_ids() — same contract."""
@@ -191,35 +303,56 @@ def _get_foundry_mcp_tool(client: ApiCenterMgmtClient, api_name: str, api) -> di
         # user to ever approve it. Set mcprequireapproval=always once that
         # UI exists.
         "require_approval": props.get("mcprequireapproval", "never"),
+        "transport": (props.get("mcptransport") or "streamable").strip().lower(),
     }
     if allowed_tools:
         mcp_config["allowed_tools"] = allowed_tools
 
-    # Three auth modes, matching how Microsoft's own "build your own MCP
-    # server on Azure Functions" guide maps auth to Foundry:
-    #  - "connection": project_connection_id, Entra/managed-identity-based.
-    #    Set up once in the Foundry project; nothing sensitive stored here.
-    #  - "functionkey": the Function App's x-functions-key header. The key
-    #    itself is NEVER stored as an API Center custom property (that
-    #    would be a plaintext secret sitting in catalog metadata) — only
-    #    the *name* of an app setting is stored, and the real value is read
-    #    from this Function App's own environment at request time. Put the
-    #    target server's key in this app's settings (ideally sourced from
-    #    Key Vault via an @Microsoft.KeyVault(...) app setting reference).
-    #  - anything else (default "anonymous"): no auth, for a server you've
-    #    deliberately left open.
-    auth_mode = (props.get("foundryauthmode") or "anonymous").strip()
-    if auth_mode == "connection":
-        mcp_config["project_connection_id"] = props.get("foundryconnectionid", "")
-    elif auth_mode == "functionkey":
+    # foundryauthmode, matching the schema the Foundry registry loader now
+    # writes (see module docstring / load_registry_to_apic.py):
+    #  - "none": no auth, for a server deliberately left open.
+    #  - "apikey" / "oauth2-shared" / "managed-identity" / "agent-identity":
+    #    one admin-configured Foundry project connection, shared by every
+    #    user of the tool — `foundryconnectionid`. No secret of any kind is
+    #    stored in this app or in API Center; Foundry resolves the
+    #    connection's real credential at agent-runtime.
+    #  - "oauth2-user-delegated": also a project_connection_id, but a
+    #    per-user one created on demand via tool_connections.py, not an
+    #    admin-shared `foundryconnectionid` — see USER_DELEGATED_AUTH_MODES.
+    #    A missing `foundryconnectionid` here is therefore expected, not an
+    #    error: foundry_service.py::_build_tools() raises its own clear
+    #    error at actual build time if no per-user connection has been
+    #    created either, via `requires_connection` below.
+    #  - "custom": the Function App's own env-var header. The value is
+    #    NEVER stored as an API Center custom property (that would be a
+    #    plaintext secret sitting in catalog metadata) — only the *name* of
+    #    an app setting is stored, and the real value is read from this
+    #    Function App's own environment at request time. Put the target
+    #    server's key in this app's settings (ideally sourced from Key
+    #    Vault via an @Microsoft.KeyVault(...) app setting reference).
+    auth_mode = normalize_auth_mode(props.get("foundryauthmode"))
+    mcp_config["requires_connection"] = auth_mode in USER_DELEGATED_AUTH_MODES
+    if auth_mode in CONNECTION_AUTH_MODES:
+        connection_id = props.get("foundryconnectionid")
+        if connection_id:
+            mcp_config["project_connection_id"] = connection_id
+        elif auth_mode in ADMIN_SHARED_AUTH_MODES:
+            raise ValueError(
+                f"MCP tool '{api_name}' uses admin-shared auth mode '{auth_mode}' "
+                "but has no foundryconnectionid set"
+            )
+        # else: oauth2-user-delegated with no admin connection — expected;
+        # resolved per-user at build time instead (see docstring above).
+    elif auth_mode == "custom":
         env_var_name = props.get("foundryfunctionkeyenvvar")
         key_value = os.environ.get(env_var_name, "") if env_var_name else ""
         if not key_value:
             raise ValueError(
-                f"MCP tool uses auth mode 'functionkey' but its key env var "
+                f"MCP tool '{api_name}' uses auth mode 'custom' but its key env var "
                 f"'{env_var_name}' is unset on this Function App"
             )
         mcp_config["headers"] = {"x-functions-key": key_value}
+    # "none": no auth — nothing further to set.
 
     return {"type": "mcp", "mcp": mcp_config}
 
@@ -275,16 +408,31 @@ def _get_foundry_openapi_tool(client: ApiCenterMgmtClient, api_name: str, api) -
     spec_value = export_result.value
 
     props = _custom_props(api)
-    auth_mode = (props.get("foundryauthmode") or "anonymous").strip()
+    auth_mode = normalize_auth_mode(props.get("foundryauthmode"))
 
-    if auth_mode == "connection":
-        auth = {"type": "connection", "connection_id": props.get("foundryconnectionid", "")}
-    elif auth_mode == "managed":
-        # Agent's own managed identity authenticates to the target API via
-        # Entra — best option for internal company APIs that support it,
-        # avoids storing any secret at all. Needs an `audience` too; add a
-        # matching "foundryAudience" custom property if you use this.
-        auth = {"type": "managed_identity", "audience": props.get("foundryaudience", "")}
+    # OpenAPI tools predate the per-operation MCP path above and, unlike it,
+    # have no mechanism for a per-user connection override at build time
+    # (foundry_service.py only applies the `tool_connections` override to
+    # MCP tools) — so every connection-based auth mode is treated as
+    # admin-shared here, including oauth2-user-delegated, and a missing
+    # foundryconnectionid always raises. In practice this path is currently
+    # unused: every bulk-imported server is kind="mcp".
+    if auth_mode == "none":
+        auth = {"type": "anonymous"}
+    elif auth_mode in CONNECTION_AUTH_MODES:
+        connection_id = props.get("foundryconnectionid")
+        if not connection_id:
+            raise ValueError(
+                f"API Center tool '{api_name}' uses auth mode '{auth_mode}' but has "
+                "no foundryconnectionid set"
+            )
+        auth = {"type": "connection", "connection_id": connection_id}
+    elif auth_mode == "custom":
+        raise ValueError(
+            f"API Center tool '{api_name}' uses auth mode 'custom', which isn't "
+            "supported for OpenAPI tools (only MCP servers support the custom "
+            "env-var header mode)"
+        )
     else:
         auth = {"type": "anonymous"}
 
@@ -304,7 +452,7 @@ def tool_risk(tool_id: str) -> str:
     used as the fallback risk for any operation without an `operationrisk`
     override (tool_discovery.py, tool_connections.py)."""
     api = get_api_asset(tool_id)
-    return (_custom_props(api).get("risk") or "medium")
+    return normalize_risk(_custom_props(api).get("risk"))
 
 
 def operations_allowlist(tool_id: str) -> Optional[list[str]]:
@@ -353,39 +501,41 @@ def _shared_mcp_auth_headers(api) -> Optional[dict[str, str]]:
     """
     Headers this Function App can itself attach to a direct MCP request for
     an admin-configured ("shared authentication") server — i.e. only the
-    `functionkey` auth mode, where the real secret lives in Key Vault via an
+    `custom` auth mode, where the real secret lives in Key Vault via an
     `@Microsoft.KeyVault(...)` app-setting reference and only the setting's
     *name* is stored in API Center (see _get_foundry_mcp_tool's docstring).
-    `anonymous` needs no headers (returns {}). `connection`
-    (ProjectManagedIdentity) auth is resolved by Foundry's own managed
-    identity at agent-runtime, which this backend does not hold — callers
-    must treat that case as "not discoverable from here" rather than guess.
+    `none` needs no headers (returns {}). Every connection-based mode
+    (apikey, oauth2-shared, oauth2-user-delegated, managed-identity,
+    agent-identity) is resolved by Foundry itself via a project connection
+    at agent-runtime, which this backend does not hold — callers must treat
+    that case as "not discoverable from here" rather than guess.
     """
     props = _custom_props(api)
-    auth_mode = (props.get("foundryauthmode") or "anonymous").strip()
-    if auth_mode == "anonymous":
+    auth_mode = normalize_auth_mode(props.get("foundryauthmode"))
+    if auth_mode == "none":
         return {}
-    if auth_mode == "functionkey":
+    if auth_mode == "custom":
         env_var_name = props.get("foundryfunctionkeyenvvar")
         key_value = os.environ.get(env_var_name, "") if env_var_name else ""
         if not key_value:
             raise ValueError(
-                f"MCP tool uses auth mode 'functionkey' but its key env var "
+                f"MCP tool uses auth mode 'custom' but its key env var "
                 f"'{env_var_name}' is unset on this Function App"
             )
         return {"x-functions-key": key_value}
-    return None  # "connection", or anything else — not resolvable here
+    return None  # apikey/oauth2-shared/oauth2-user-delegated/managed-identity/agent-identity — not resolvable here
 
 
-def get_mcp_discovery_target(tool_id: str) -> tuple[str, dict[str, str]]:
+def get_mcp_discovery_target(tool_id: str) -> tuple[str, dict[str, str], str]:
     """
-    (server_url, headers) this backend can use right now to call the live
-    MCP server's `tools/list` for an admin ("shared authentication") tool —
-    i.e. without needing a per-user connection first. Raises ValueError if
-    the tool isn't an MCP server, or uses an auth mode (`connection`) this
-    backend cannot resolve on its own; callers should treat that as
-    "discovery requires the user to connect first" (tool_connections.py) or
-    "discovery requires elevated admin access", not a bug.
+    (server_url, headers, transport) this backend can use right now to call
+    the live MCP server's `tools/list` for an admin ("shared
+    authentication") tool — i.e. without needing a per-user connection
+    first. Raises ValueError if the tool isn't an MCP server, or uses a
+    connection-based auth mode this backend cannot resolve on its own;
+    callers should treat that as "discovery requires the user to connect
+    first" (tool_connections.py) or "discovery requires elevated admin
+    access", not a bug.
     """
     client = _get_client()
     api = get_api_asset(tool_id)
@@ -394,14 +544,15 @@ def get_mcp_discovery_target(tool_id: str) -> tuple[str, dict[str, str]]:
     headers = _shared_mcp_auth_headers(api)
     if headers is None:
         raise ValueError(
-            f"Tool '{tool_id}' uses the 'connection' auth mode, which this backend cannot "
-            "use for live discovery on its own (it relies on the Foundry project's own "
-            "managed identity at agent-runtime). Use per-user discovery via "
+            f"Tool '{tool_id}' uses a connection-based auth mode, which this backend cannot "
+            "use for live discovery on its own (it relies on Foundry's own project "
+            "connection resolution at agent-runtime). Use per-user discovery via "
             "tool_connections.discover_with_values() instead, or register this server with "
-            "foundryauthmode='functionkey' if an admin-shared secret is appropriate."
+            "foundryauthmode='custom' if an admin-shared secret is appropriate."
         )
     server_url = _runtime_uri(client, tool_id)
-    return server_url, headers
+    transport = (_custom_props(api).get("mcptransport") or "streamable").strip().lower()
+    return server_url, headers, transport
 
 
 def get_foundry_tool(api_name: str) -> dict:

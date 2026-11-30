@@ -19,7 +19,7 @@ import logging
 import azure.functions as func
 from pydantic import BaseModel, Field, ValidationError
 
-from api.blueprint import connection_manager, template_registry
+from api.blueprint import api_center_catalog, connection_manager, template_registry, tool_discovery
 from api.blueprint.catalog_mvp import (
     AGENT_TYPES,
     DATA_CLASSIFICATIONS,
@@ -47,6 +47,13 @@ class RegisterKnowledgeSourceRequest(BaseModel):
     searchServiceEndpoint: str = Field(min_length=1)
     knowledgeBaseName: str = Field(min_length=1)
     agentFactoryReady: bool = True
+
+    class Config:
+        extra = "forbid"
+
+
+class PromoteToolRequest(BaseModel):
+    department: str = Field(min_length=1)
 
     class Config:
         extra = "forbid"
@@ -214,6 +221,112 @@ def audit_knowledge_sources_route(req: func.HttpRequest) -> func.HttpResponse:
         return _error_response(f"Could not read Foundry connections: {exc}", 502)
 
     return _json_response({"findings": findings, "clean": len(findings) == 0})
+
+
+# ---------------------------------------------------------------------------
+# Bulk-imported MCP tools (Foundry registry -> API Center)
+# ---------------------------------------------------------------------------
+
+# Heuristic only: MCP's `tools/list` doesn't carry a reliable read/write
+# signal across arbitrary servers, so an operation name starting with one of
+# these is treated as read-only; anything else (and an empty operation
+# list) defaults to read_write — fail-safe, matching
+# api_center_catalog.normalize_access_mode's default.
+_READ_ONLY_NAME_PREFIXES = (
+    "get_", "list_", "search_", "read_", "describe_", "fetch_", "query_", "lookup_",
+)
+
+
+def _infer_access_mode(operations: list[dict]) -> str:
+    if not operations:
+        return "read_write"
+    if all(str(op.get("name", "")).lower().startswith(_READ_ONLY_NAME_PREFIXES) for op in operations):
+        return "read_only"
+    return "read_write"
+
+
+def _aggregate_risk(operations: list[dict]) -> str:
+    """The server's overall risk once reviewed: the highest severity among
+    its discovered operations (api_center_catalog.normalize_risk already
+    guarantees each one is low/medium/high/critical). No operations at all
+    is treated the same as "unclassified" — high, not low."""
+    order = ["low", "medium", "high", "critical"]
+    if not operations:
+        return "high"
+    levels = [api_center_catalog.normalize_risk(op.get("risk")) for op in operations]
+    return max(levels, key=order.index)
+
+
+@bp.route(route="catalog-admin/tools/{toolId}/promote", methods=["POST"], auth_level=func.AuthLevel.ANONYMOUS)
+def promote_tool_route(req: func.HttpRequest) -> func.HttpResponse:
+    """
+    Flips one of the 99 bulk-imported API Center MCP servers to
+    agentfactoryready=True once a catalog admin has reviewed it. Those
+    servers have no admin-curated toolaccessmode or risk — both are seeded
+    placeholders by the loader (see api_center_catalog.py's module
+    docstring) — so this route derives real values itself from a live
+    tools/list discovery call (tool_discovery.discover_operations) rather
+    than trusting the seeded ones, and only writes agentfactoryready=True
+    once that discovery actually succeeds. department is required so a tool
+    is never approved into "no department", which would make it invisible
+    to tools_for_department's gate regardless of readiness.
+    """
+    guard = _require_admin(req)
+    if isinstance(guard, func.HttpResponse):
+        return guard
+
+    tool_id = req.route_params.get("toolId")
+
+    try:
+        body = req.get_json()
+    except ValueError:
+        return _error_response("Request body must be JSON", 400)
+
+    try:
+        payload = PromoteToolRequest(**(body or {}))
+    except ValidationError as exc:
+        return _error_response(f"Request failed validation: {exc}", 400)
+
+    if payload.department not in DEPARTMENTS:
+        return _error_response(f"Unknown department '{payload.department}'", 400)
+
+    try:
+        discovery = tool_discovery.discover_operations(tool_id)
+    except ValueError as exc:
+        return _error_response(str(exc), 404)
+
+    if discovery["status"] != "discovered":
+        return _error_response(
+            f"Cannot approve '{tool_id}': live operation discovery did not succeed "
+            f"(status={discovery['status']}). Resolve connectivity/auth before approving.",
+            409,
+        )
+
+    operations = discovery["operations"]
+    access_mode = _infer_access_mode(operations)
+    risk = _aggregate_risk(operations)
+
+    try:
+        api_center_catalog.update_api_custom_properties(
+            tool_id,
+            {
+                "department": [payload.department],
+                "toolaccessmode": access_mode,
+                "risk": risk,
+                "agentfactoryready": True,
+            },
+        )
+    except ValueError as exc:
+        return _error_response(str(exc), 404)
+
+    return _json_response({
+        "toolId": tool_id,
+        "department": payload.department,
+        "accessMode": access_mode,
+        "risk": risk,
+        "agentFactoryReady": True,
+        "operationCount": len(operations),
+    })
 
 
 # ---------------------------------------------------------------------------

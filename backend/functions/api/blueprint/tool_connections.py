@@ -75,8 +75,10 @@ def discover_with_values(tool_id: str, values: dict[str, Any]) -> list[dict[str,
     if not header_map:
         return []
     headers = _values_to_headers(values, header_map)
-    server_url = api_center_catalog.get_foundry_tool(tool_id)["mcp"]["server_url"]
-    return mcp_client.discover_tools(server_url, auth_headers=headers)
+    mcp_config = api_center_catalog.get_foundry_tool(tool_id)["mcp"]
+    server_url = mcp_config["server_url"]
+    transport = mcp_config.get("transport", "streamable")
+    return mcp_client.discover_tools(server_url, auth_headers=headers, transport=transport)
 
 
 def get_connection_schema(tool_id: str) -> list[dict]:
@@ -127,6 +129,22 @@ def create_tool_connection(tool_id: str, owner_email: str, values: dict[str, Any
     """
     schema = get_connection_schema(tool_id)
     if not schema:
+        # oauth2-user-delegated is the per-user connection case — if it has
+        # no connectionschema yet, an admin still needs to declare one
+        # (what to collect from each user) before anyone can connect.
+        # apikey/oauth2-shared/managed-identity/agent-identity are
+        # admin-shared instead: there's deliberately nothing for an
+        # individual user to submit here, so say so plainly rather than
+        # with the generic message below.
+        api = api_center_catalog.get_api_asset(tool_id)
+        auth_mode = api_center_catalog.normalize_auth_mode(
+            api_center_catalog._custom_props(api).get("foundryauthmode")
+        )
+        if auth_mode in api_center_catalog.ADMIN_SHARED_AUTH_MODES:
+            raise SchemaValidationError(
+                f"Tool '{tool_id}' uses the admin-shared auth mode '{auth_mode}' and does not "
+                "take a per-user connection; contact your administrator if it needs one."
+            )
         raise SchemaValidationError(f"Tool '{tool_id}' takes no user-supplied connection values")
     cleaned = validate_values(schema, values)
 
