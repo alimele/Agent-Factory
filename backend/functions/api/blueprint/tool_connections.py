@@ -28,7 +28,14 @@ from api.blueprint import api_center_catalog, connection_manager as cm, mcp_clie
 
 logger = logging.getLogger(__name__)
 
-_USER_SUPPLIED_MODES = {"apikey"}
+# oauth2-user-delegated is the ONLY mode that needs a per-user connection:
+# apikey/oauth2-shared/managed-identity/agent-identity are admin-shared
+# (one Foundry project connection via foundryconnectionid, set once, used by
+# everyone — see api_center_catalog.ADMIN_SHARED_AUTH_MODES), and none/
+# custom don't involve a Foundry connection at all. Pulling this from
+# api_center_catalog keeps a single source of truth for which modes mean
+# what, instead of a second hardcoded set drifting out of sync with it.
+_USER_SUPPLIED_MODES = api_center_catalog.USER_DELEGATED_AUTH_MODES
 _DEFAULT_HEADER = "Authorization"
 _HEADER_OVERRIDES: dict[str, str] = {
     # tool_id -> header name, only for tools that don't use Authorization,
@@ -38,7 +45,7 @@ _HEADER_OVERRIDES: dict[str, str] = {
 
 def _auth_mode(tool_id: str) -> str:
     api = api_center_catalog.get_api_asset(tool_id)
-    return (api_center_catalog._custom_props(api).get("foundryauthmode") or "none").strip().lower()
+    return api_center_catalog.normalize_auth_mode(api_center_catalog._custom_props(api).get("foundryauthmode"))
 
 class SchemaValidationError(Exception):
     """Raised when a tool's declared schema is malformed, or submitted
@@ -47,7 +54,7 @@ class SchemaValidationError(Exception):
 def get_header_map(tool_id: str) -> dict[str, str]:
     if _auth_mode(tool_id) not in _USER_SUPPLIED_MODES:
         return {}
-    return {"apikey": _HEADER_OVERRIDES.get(tool_id, _DEFAULT_HEADER)}   
+    return {"token": _HEADER_OVERRIDES.get(tool_id, _DEFAULT_HEADER)}
 
 
 def _values_to_headers(values: dict[str, str], header_map: dict[str, str]) -> dict[str, str]:
@@ -84,7 +91,7 @@ def discover_with_values(tool_id: str, values: dict[str, Any]) -> list[dict[str,
 def get_connection_schema(tool_id: str) -> list[dict]:
     if _auth_mode(tool_id) not in _USER_SUPPLIED_MODES:
         return []
-    return [{"key": "apikey", "label": "API key / access token",
+    return [{"key": "token", "label": "API key / access token",
              "type": "password", "required": True}]
 
 
@@ -129,17 +136,14 @@ def create_tool_connection(tool_id: str, owner_email: str, values: dict[str, Any
     """
     schema = get_connection_schema(tool_id)
     if not schema:
-        # oauth2-user-delegated is the per-user connection case — if it has
-        # no connectionschema yet, an admin still needs to declare one
-        # (what to collect from each user) before anyone can connect.
-        # apikey/oauth2-shared/managed-identity/agent-identity are
-        # admin-shared instead: there's deliberately nothing for an
-        # individual user to submit here, so say so plainly rather than
-        # with the generic message below.
-        api = api_center_catalog.get_api_asset(tool_id)
-        auth_mode = api_center_catalog.normalize_auth_mode(
-            api_center_catalog._custom_props(api).get("foundryauthmode")
-        )
+        # get_connection_schema() only returns fields for
+        # USER_DELEGATED_AUTH_MODES (oauth2-user-delegated) — every other
+        # mode gets []. apikey/oauth2-shared/managed-identity/agent-identity
+        # are admin-shared: there's deliberately nothing for an individual
+        # user to submit, so say so plainly rather than with the generic
+        # message below. "none"/"custom" simply don't use a per-user
+        # connection at all.
+        auth_mode = _auth_mode(tool_id)
         if auth_mode in api_center_catalog.ADMIN_SHARED_AUTH_MODES:
             raise SchemaValidationError(
                 f"Tool '{tool_id}' uses the admin-shared auth mode '{auth_mode}' and does not "
@@ -168,8 +172,8 @@ def create_tool_connection(tool_id: str, owner_email: str, values: dict[str, Any
         f"{cm._ARM_BASE}{project_resource_id}/connections/{connection_name}"
         f"?api-version={cm._ARM_CONNECTIONS_API_VERSION}"
     )
-    header = get_header_map(tool_id)["apikey"]
-    secret = cleaned["apikey"]
+    header = get_header_map(tool_id)["token"]
+    secret = cleaned["token"]
     stored = f"Bearer {secret}" if header.lower() == "authorization" else secret
 
     body = {
