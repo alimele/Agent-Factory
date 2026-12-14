@@ -7,6 +7,7 @@ import MyAgents from "./pages/MyAgents";
 import Playground from "./pages/Playground";
 import AdminKnowledgeSources from "./pages/AdminKnowledgeSources";
 import AdminAgentTemplates from "./pages/AdminAgentTemplates";
+import AdminToolConnections from "./pages/AdminToolConnections";
 
 export const router = createBrowserRouter([
   {
@@ -21,6 +22,7 @@ export const router = createBrowserRouter([
       { path: "playground", element: <Playground /> },
       { path: "admin/knowledge-sources", element: <AdminKnowledgeSources /> },
       { path: "admin/agent-templates", element: <AdminAgentTemplates /> },
+      { path: "admin/tool-connections", element: <AdminToolConnections /> },
     ],
   },
 ]);

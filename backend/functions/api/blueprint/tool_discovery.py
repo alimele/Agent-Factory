@@ -19,46 +19,39 @@ this codebase, are:
     optional per-operation risk override for the policy engine, falling
     back to the server's whole-tool `risk` property when absent.
 
-Three different discovery paths. Which one applies is never hardcoded to a
-particular foundryauthmode — it falls out of what an admin has actually
-declared on the tool (connectionschema, mcpallowedtools), the same
-convention operations_allowlist/operation_risk_overrides already use:
+Two discovery paths — never a per-user form. Every one of this app's 7
+foundryauthmode values resolves to exactly ONE Foundry project connection
+created ONCE by an admin (api/blueprint/tool_connection_admin.py),
+including oauth2-user-delegated: Foundry itself handles per-user consent
+and token isolation automatically at agent-run-time using that one
+connection, so there is nothing for an end user to submit through this
+app for any current auth mode.
 
-  - Shared, live (the server resolves with no connection at all —
-    foundryauthmode=none or custom in practice): this backend holds
-    everything it needs (nothing, or its own env-var header) and calls
-    `tools/list` itself directly. See
+  - Shared, live (foundryauthmode=none or custom): this backend holds
+    everything it needs itself (nothing, or its own env-var header) and
+    calls `tools/list` directly. See
     api_center_catalog.get_mcp_discovery_target().
-  - Per-user (a connectionschema IS declared — tool_connections.
-    get_connection_schema returns fields): discovery happens as a side
-    effect of the user submitting that dynamic connection form —
-    tool_connections.create_tool_connection() runs the live discovery call
-    with those exact values and returns the operations directly. This
-    module's discover_operations() reports NEEDS_CONNECTION for those
-    servers so the frontend knows to show the connect form (which already
-    returns operations on success) instead of calling this route again.
-  - Admin-shared, NOT live (a connection-based auth mode with NO
-    connectionschema declared — in practice apikey, oauth2-shared,
-    managed-identity, agent-identity): one Foundry project connection,
-    shared by everyone — but its real credential lives inside Foundry and
-    is never readable by this backend ("No secrets stored in this app or
-    in API Center" — see api_center_catalog.py's module docstring), so a
-    direct `tools/list` call is simply not possible here, not "not
-    configured yet", and there's nothing for an end user to submit either
-    (no connectionschema declared). Instead, discover_operations() falls
+  - Admin-shared, NOT live (every connection-based mode: apikey,
+    oauth2-shared, oauth2-user-delegated, managed-identity,
+    agent-identity): one Foundry project connection, shared by everyone —
+    but its real credential (or, for OAuth modes, the per-user tokens
+    Foundry issues against it) lives inside Foundry and is never readable
+    by this backend ("No secrets stored in this app or in API Center" —
+    see api_center_catalog.py's module docstring), so a direct `tools/list`
+    call is simply not possible here. Instead, discover_operations() falls
     back to the admin's declared `mcpallowedtools` ceiling
     (api_center_catalog.operations_allowlist) as the operation list
     itself: no live description/inputSchema (there was no live call), just
-    each declared name with its risk. If an admin hasn't declared EITHER a
-    connectionschema or mcpallowedtools yet for a server like this, there
-    is genuinely no way to know its operations without one, so that's
-    reported as NOT_CONFIGURED with a clear reason — not silently empty.
+    each declared name with its risk. If an admin hasn't declared
+    mcpallowedtools yet for a server like this, there is genuinely no way
+    to know its operations without one, so that's reported as
+    NOT_CONFIGURED with a clear reason — not silently empty.
 """
 from __future__ import annotations
 
 import logging
 
-from api.blueprint import api_center_catalog, mcp_client, tool_connections
+from api.blueprint import api_center_catalog, mcp_client
 
 logger = logging.getLogger(__name__)
 
@@ -129,18 +122,17 @@ def discover_operations(tool_id: str) -> dict:
     """
     Returns:
       {"status": "discovered", "operations": [...]} — either a shared-auth
-          server (none/custom) where live discovery succeeded, OR an
-          admin-shared connection-based server (apikey, oauth2-shared,
-          managed-identity, agent-identity) whose admin has declared
-          mcpallowedtools — see module docstring for why those can never
-          be discovered live, and why their declared list stands in for it.
-      {"status": "needs_connection", "operations": []} — oauth2-user-
-          delegated (per-user) server; the Tools page should open the
-          connect form (GET its schema, POST values) instead, which
-          returns operations on success.
-      {"status": "not_configured", "operations": [], "error": "..."} — an
-          admin-shared connection-based server with no mcpallowedtools
-          declared yet: there is no way to know its operations without one.
+          server (none/custom) where live discovery succeeded, OR a
+          connection-based server (apikey, oauth2-shared,
+          oauth2-user-delegated, managed-identity, agent-identity) whose
+          admin has declared mcpallowedtools — see module docstring for
+          why those can never be discovered live, and why their declared
+          list stands in for it.
+      {"status": "not_configured", "operations": [], "error": "..."} — a
+          connection-based server with no mcpallowedtools declared yet:
+          there is no way to know its operations without one. (This is
+          also returned if the server has no admin-created connection yet
+          at all — either way, nothing can be shown until an admin acts.)
       {"status": "discovery_failed", "operations": [], "error": "..."} —
           shared-auth (none/custom) server configured but
           unreachable/misconfigured.
@@ -148,23 +140,11 @@ def discover_operations(tool_id: str) -> dict:
     try:
         server_url, headers, transport = api_center_catalog.get_mcp_discovery_target(tool_id)
     except ValueError:
-        # Whether this tool needs a per-user connection is decided purely
-        # by whether an admin has actually declared a connectionschema for
-        # it (tool_connections.get_connection_schema) — never by auth mode
-        # alone, since the schema itself is fully dynamic per tool.
-        try:
-            has_user_schema = bool(tool_connections.get_connection_schema(tool_id))
-        except tool_connections.SchemaValidationError as exc:
-            return {"status": "not_configured", "operations": [], "error": str(exc)}
-
-        if has_user_schema:
-            return {"status": "needs_connection", "operations": []}
-
-        # No per-user schema declared either — this tool is admin-shared
-        # (apikey/oauth2-shared/managed-identity/agent-identity) and
-        # genuinely not live-discoverable by this backend. Fall back to
-        # whatever the admin has declared as this server's operation
-        # ceiling, since that's the only other source of truth available.
+        # Every connection-based mode is admin-shared now (including
+        # oauth2-user-delegated — see module docstring), and genuinely not
+        # live-discoverable by this backend. Fall back to whatever the
+        # admin has declared as this server's operation ceiling, since
+        # that's the only other source of truth available.
         declared = _declared_operations(tool_id)
         if declared is None:
             auth_mode = api_center_catalog.auth_mode_for(tool_id)
@@ -172,10 +152,9 @@ def discover_operations(tool_id: str) -> dict:
                 "status": "not_configured",
                 "operations": [],
                 "error": (
-                    f"'{auth_mode}' is an admin-shared auth mode this backend cannot call "
-                    "live — an administrator needs to declare either a connectionschema "
-                    "(per-user) or mcpallowedtools (shared) for this server before its "
-                    "operations can be selected here."
+                    f"'{auth_mode}' is a connection-based auth mode this backend cannot call "
+                    "live — an administrator needs to connect this tool and declare "
+                    "mcpallowedtools before its operations can be selected here."
                 ),
             }
         return {"status": "discovered", "operations": declared}
@@ -183,7 +162,11 @@ def discover_operations(tool_id: str) -> dict:
     try:
         discovered = mcp_client.discover_tools(server_url, auth_headers=headers, transport=transport)
     except PermissionError as exc:
-        return {"status": "needs_connection", "operations": [], "error": str(exc)}
+        # none/custom have no connect flow at all — a 401/403 here means
+        # this app's own stored credential (the custom-mode env var) is
+        # wrong or expired, not that someone needs to "connect".
+        logger.warning("Shared-auth discovery was refused for tool=%s: %s", tool_id, exc)
+        return {"status": "discovery_failed", "operations": [], "error": str(exc)}
     except mcp_client.MCPDiscoveryError as exc:
         logger.warning("Shared-auth discovery failed for tool=%s: %s", tool_id, exc)
         return {"status": "discovery_failed", "operations": [], "error": str(exc)}

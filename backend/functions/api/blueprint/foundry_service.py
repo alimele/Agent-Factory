@@ -119,9 +119,8 @@ def _openapi_auth(auth_config: dict[str, Any], tool_id: str) -> Any:
     raise ValueError(f"API Center tool '{tool_id}' uses unsupported auth type '{auth_type}'")
 
 
-def _build_tools(blueprint: AgentBlueprint, tool_connections: dict[str, str] | None = None) -> list[Any]:
+def _build_tools(blueprint: AgentBlueprint) -> list[Any]:
     tools: list[Any] = []
-    tool_connections = tool_connections or {}
 
     # This typed MCPTool configuration follows the working project smoke test
     # at scripts/test_foundry_iq_agent.py and the existing knowledge registry.
@@ -145,26 +144,21 @@ def _build_tools(blueprint: AgentBlueprint, tool_connections: dict[str, str] | N
     # the knowledge-source MCP tools above.
     for selection in blueprint.tools:
         tool_id = selection.serverId
-        config = get_foundry_tool(tool_id)
+        config = get_foundry_tool(tool_id, blueprint.department)
         tool_type = config.get("type")
 
         if tool_type == "mcp":
             mcp = config.get("mcp")
             if not isinstance(mcp, dict):
                 raise ValueError(f"API Center tool '{tool_id}' did not resolve to a supported MCP definition")
-            resolved_connection_id = tool_connections.get(tool_id) or mcp.get("project_connection_id")
-            # oauth2-user-delegated tools (api_center_catalog.py's
-            # requires_connection) have no admin-shared foundryconnectionid
-            # by design — their connection only exists once the user has
-            # connected via tool_connections.py (the `tool_connections`
-            # override above). Catch the "never connected" case here, at
-            # the point an agent would actually be built, rather than
-            # silently creating an agent with no auth on that tool.
-            if mcp.get("requires_connection") and not resolved_connection_id:
-                raise ValueError(
-                    f"Tool '{tool_id}' requires a per-user connection before an agent can be "
-                    "created — connect it on the Tools tab first."
-                )
+            # get_foundry_tool() (api_center_catalog.py) already raised a
+            # clear error above if this tool needed an admin-created
+            # connection and none exists — so project_connection_id is
+            # either genuinely absent (auth mode "none"/"custom", which
+            # don't use one) or already resolved. No per-user override
+            # exists for any current auth mode (see
+            # tool_connection_admin.py's module docstring), so there is
+            # nothing further to resolve here.
             tools.append(
                 MCPTool(
                     server_label=mcp["server_label"],
@@ -176,7 +170,7 @@ def _build_tools(blueprint: AgentBlueprint, tool_connections: dict[str, str] | N
                     # Requirement: "the agent receives only the operations
                     # explicitly selected and approved by the user."
                     allowed_tools=selection.operations,
-                    project_connection_id=resolved_connection_id,
+                    project_connection_id=mcp.get("project_connection_id"),
                     headers=mcp.get("headers"),
                 )
             )
@@ -238,7 +232,6 @@ def _project_client() -> AIProjectClient:
 def create_test_agent(
     blueprint: AgentBlueprint,
     behavior: BehaviorOptions | None = None,
-    tool_connections: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Create a versioned, unpublished development agent from a validated blueprint."""
     behavior = behavior or BehaviorOptions()
@@ -249,7 +242,7 @@ def create_test_agent(
         definition = PromptAgentDefinition(
             model=deployment,
             instructions=build_instructions(blueprint, behavior),
-            tools=_build_tools(blueprint, tool_connections),
+            tools=_build_tools(blueprint),
         )
         agent = project.agents.create_version(
             agent_name=agent_name,

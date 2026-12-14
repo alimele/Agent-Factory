@@ -28,9 +28,9 @@ from api.blueprint.auth import get_requester, UnauthenticatedError
 from api.policy.routes import bp as policy_bp
 from api.admin.routes import bp as admin_bp
 from api.agents.routes import bp as agents_bp
-from api.blueprint import tool_connections
 from api.blueprint import connection_manager
 from api.blueprint import mcp_client
+from api.blueprint import tool_connection_requests
 from api.blueprint import tool_discovery
 
 app = func.FunctionApp()
@@ -188,6 +188,7 @@ def blueprint_catalog(req: func.HttpRequest) -> func.HttpResponse:
                 "accessMode": v.get("access_mode", "read_write"),
                 "risk": v.get("risk"),
                 "requiresConnection": v.get("requires_connection", False),
+                "connectionRequested": v.get("connection_requested", False),
                 "kind": v.get("kind"),
                 "authMode": v.get("auth_mode"),
                 "transport": v.get("transport"),
@@ -275,10 +276,6 @@ def blueprint_compile(req: func.HttpRequest) -> func.HttpResponse:
     except CatalogValidationError as e:
         return _error_response(str(e), 400)
 
-    tool_connections = body.get("toolConnections") or {}
-    if not isinstance(tool_connections, dict):
-        return _error_response("'toolConnections' must be an object", 400)
-
     behavior_raw = body.get("behavior") or {}
     if not isinstance(behavior_raw, dict):
         return _error_response("'behavior' must be a JSON object", 400)
@@ -287,7 +284,12 @@ def blueprint_compile(req: func.HttpRequest) -> func.HttpResponse:
     except ValidationError as e:
         return _error_response(f"'behavior' failed validation: {e}", 400)
 
-    foundry_payload = to_foundry_agent_payload(blueprint, behavior, tool_connections)
+    # 'toolConnections' no longer applies to any current auth mode — every
+    # tool's connection is now resolved server-side, from an admin-created
+    # Foundry connection (see tool_connection_admin.py). A request body
+    # still carrying it from an old frontend build is silently ignored
+    # rather than rejected, so an un-rebuilt client doesn't hard-break.
+    foundry_payload = to_foundry_agent_payload(blueprint, behavior)
 
     return _json_response({
         "blueprint": blueprint.model_dump(),
@@ -362,10 +364,6 @@ def blueprint_create_test_agent(req: func.HttpRequest) -> func.HttpResponse:
         logging.exception("Pre-deploy policy evaluation failed before Foundry creation")
         return _error_response("Pre-deploy policy evaluation failed; no Foundry agent was created", 502)
     
-    tool_connections = body.get("toolConnections") or {}
-    if not isinstance(tool_connections, dict):
-        return _error_response("'toolConnections' must be an object", 400)
-
     policy_json = policy_result.model_dump(mode="json")
     if policy_result.overall_status.value == "fail":
         return _json_response({
@@ -373,8 +371,10 @@ def blueprint_create_test_agent(req: func.HttpRequest) -> func.HttpResponse:
             "policyEvaluation": policy_json,
         }, 403)
 
+    # 'toolConnections' no longer applies — see note in blueprint_compile
+    # above.
     try:
-        agent = create_test_agent(blueprint, behavior, tool_connections)
+        agent = create_test_agent(blueprint, behavior)
     except Exception:
         logging.exception("Foundry development agent creation failed")
         return _error_response(
@@ -515,69 +515,6 @@ def discover_project_tools(req: func.HttpRequest) -> func.HttpResponse:
     })
 
 
-@app.route(route="blueprint/tools/{toolId}/schema", methods=["GET"], auth_level=func.AuthLevel.ANONYMOUS)
-def tool_connection_schema(req: func.HttpRequest) -> func.HttpResponse:
-    try:
-        get_requester(req)
-    except UnauthenticatedError as e:
-        return _error_response(str(e), 401)
-
-    tool_id = req.route_params.get("toolId")
-    try:
-        requester_departments = build_context(req).requester_departments
-    except TokenError:
-        requester_departments = []
-    # Same gate as /blueprint/catalog/{department} — don't leak a schema
-    # for a tool the user wouldn't even see in their own department's list.
-    if not any(tool_id in tools_for_department(d) for d in requester_departments):
-        return _error_response(f"You are not authorized to configure '{tool_id}'.", 403)
-
-    try:
-        schema = tool_connections.get_connection_schema(tool_id)
-    except tool_connections.SchemaValidationError as e:
-        return _error_response(str(e), 502)
-    except ValueError as e:
-        return _error_response(str(e), 404)
-    return _json_response({"toolId": tool_id, "fields": schema})
-
-
-@app.route(route="blueprint/tools/{toolId}/connect", methods=["POST"], auth_level=func.AuthLevel.ANONYMOUS)
-def tool_connect(req: func.HttpRequest) -> func.HttpResponse:
-    try:
-        requester = get_requester(req)
-    except UnauthenticatedError as e:
-        return _error_response(str(e), 401)
-
-    tool_id = req.route_params.get("toolId")
-    try:
-        requester_departments = build_context(req).requester_departments
-    except TokenError:
-        requester_departments = []
-    if not any(tool_id in tools_for_department(d) for d in requester_departments):
-        return _error_response(f"You are not authorized to configure '{tool_id}'.", 403)
-
-    try:
-        body = req.get_json()
-    except ValueError:
-        return _error_response("Request body must be JSON", 400)
-    values = (body or {}).get("values", {})
-
-    try:
-        result = tool_connections.create_tool_connection(tool_id, requester.email, values)
-    except tool_connections.SchemaValidationError as e:
-        return _error_response(str(e), 400)
-    except connection_manager.ConnectionPermissionError as e:
-        return _error_response(str(e), 403)
-    except connection_manager.ConnectionProvisioningError as e:
-        logging.exception("Tool connection provisioning failed")
-        return _error_response(str(e), 502)
-    # result = {"connectionId", "operations", "discoveryStatus"} — operations
-    # comes from a live tools/list call made with the values just submitted
-    # (tool_connections.discover_with_values), so the Tools page can offer
-    # individual operations to select immediately, in the same round trip
-    # that establishes the connection.
-    return _json_response({"toolId": tool_id, **result}, 201)
-
 
 @app.route(
     route="blueprint/catalog/{department}/tools/{toolId}/operations",
@@ -589,13 +526,16 @@ def tool_operations(req: func.HttpRequest) -> func.HttpResponse:
     Individual MCP operations for one approved tool, grouped under that
     tool/server (the Tools page groups servers itself; this just answers
     "what can I pick on this one server"). Same department-authorization
-    gate as /blueprint/catalog/{department} and the schema/connect routes.
+    gate as /blueprint/catalog/{department} and the request-connection
+    route below.
 
-    For a shared-auth server this discovers live right away. For an
-    individually-authenticated server it returns status="needs_connection"
-    — the frontend should open the same connect form
-    (/blueprint/tools/{toolId}/schema + /connect) it already uses, whose
-    POST /connect response carries the discovered operations on success.
+    For a shared-auth server (none/custom) this discovers live right away.
+    For a connection-based server (apikey/oauth2-shared/
+    oauth2-user-delegated/managed-identity/agent-identity) this never
+    discovers live — see tool_discovery.py's module docstring — so a
+    status of "not_configured" is normal until an admin connects the tool
+    for this department; the frontend's only action there is
+    request_tool_connection below, never a form here.
     """
     try:
         get_requester(req)
@@ -620,3 +560,44 @@ def tool_operations(req: func.HttpRequest) -> func.HttpResponse:
 
     result = tool_discovery.discover_operations(tool_id)
     return _json_response({"toolId": tool_id, **result})
+
+
+@app.route(
+    route="blueprint/catalog/{department}/tools/{toolId}/request-connection",
+    methods=["POST"],
+    auth_level=func.AuthLevel.ANONYMOUS,
+)
+def request_tool_connection(req: func.HttpRequest) -> func.HttpResponse:
+    """
+    Files a ticket asking an admin to connect this tool for this
+    department — the non-admin side of tool_connection_requests.py. Lets
+    a catalog admin configure tools on demand instead of pre-configuring
+    every one of 1000+ catalog entries up front. Idempotent: calling this
+    again while a request is still pending just returns that same ticket.
+    """
+    try:
+        requester = get_requester(req)
+    except UnauthenticatedError as e:
+        return _error_response(str(e), 401)
+
+    department = req.route_params.get("department")
+    tool_id = req.route_params.get("toolId")
+    if department not in DEPARTMENTS:
+        return _error_response(f"Unknown department '{department}'", 404)
+
+    try:
+        requester_departments = build_context(req).requester_departments
+    except TokenError:
+        requester_departments = []
+    if department not in requester_departments:
+        return _error_response(f"You are not authorized to act on the '{department}' catalog.", 403)
+
+    department_tools = tools_for_department(department)
+    tool = department_tools.get(tool_id)
+    if tool is None:
+        return _error_response(f"'{tool_id}' is not an approved tool for '{department}'.", 404)
+    if not tool.get("requires_connection"):
+        return _error_response(f"'{tool_id}' doesn't need a connection — nothing to request.", 400)
+
+    result = tool_connection_requests.request_connection(tool_id, department, requester.email)
+    return _json_response(result, 201)

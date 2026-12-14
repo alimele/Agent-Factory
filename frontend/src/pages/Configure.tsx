@@ -1,9 +1,8 @@
 import { useEffect, useState } from "react";
-import ToolConnectionModal from "../ToolConnectionModal";
 import { useNavigate } from "react-router-dom";
 import { useMsal } from "@azure/msal-react";
 import { useBlueprint } from "../BlueprintContext";
-import { getCatalogForDepartment, getToolOperations, saveAgent } from "../api";
+import { getCatalogForDepartment, getToolOperations, requestToolConnection, saveAgent } from "../api";
 
 type Tab = "knowledge" | "tools" | "behavior" | "security";
 
@@ -20,15 +19,32 @@ export default function Configure() {
     toolDiscovery, setToolDiscovery,
     selectedAudienceIds, setSelectedAudienceIds,
     behavior, setBehavior,
-    toolConnections, setToolConnections
   } = useBlueprint();
 
   const [tab, setTab] = useState<Tab>("knowledge");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const [connectingTool, setConnectingTool] = useState<{ id: string; name: string } | null>(null);
   const [expandedToolId, setExpandedToolId] = useState<string | null>(null);
+  // Tool IDs just requested in this session, so the button flips to
+  // "Requested" immediately without waiting for a full catalog refetch —
+  // merged with catalog[].connectionRequested (the durable, server-known
+  // state) when rendering.
+  const [justRequestedToolIds, setJustRequestedToolIds] = useState<Set<string>>(new Set());
+  const [requestingToolId, setRequestingToolId] = useState<string | null>(null);
+
+  async function handleRequestConnection(toolId: string) {
+    setRequestingToolId(toolId);
+    try {
+      await requestToolConnection(instance, coreDraft!.department, toolId);
+      setJustRequestedToolIds((prev) => new Set(prev).add(toolId));
+    } catch {
+      // Swallow — the button just stays as "Request" so the user can retry;
+      // no durable state changed, so there's nothing to roll back.
+    } finally {
+      setRequestingToolId(null);
+    }
+  }
   const [discoveringToolId, setDiscoveringToolId] = useState<string | null>(null);
   const [toolsPage, setToolsPage] = useState(0);
 
@@ -57,22 +73,18 @@ export default function Configure() {
 
   // Expanding a server shows its individual operations instead of selecting
   // the whole integration (requirement: per-operation discovery/selection,
-  // grouped by server). An individually-authenticated server that hasn't
-  // been connected yet opens the connect form directly — its success
-  // response already carries the discovered operations, so there's no
-  // separate discovery round trip for that case.
+  // grouped by server). Every tool's connection (if it needs one at all)
+  // is a one-time admin setup, not something the signed-in user does here
+  // — see backend tool_connection_admin.py — so this always just asks the
+  // backend for operations; a tool whose admin connection isn't set up
+  // yet comes back as status "not_configured" with a clear reason.
   async function handleToolExpand(t: { id: string; displayName: string; requiresConnection?: boolean }) {
     if (expandedToolId === t.id) {
       setExpandedToolId(null);
       return;
     }
     setExpandedToolId(t.id);
-    if (toolDiscovery[t.id]) return; // already discovered or already known to need a connection
-
-    if (t.requiresConnection && !toolConnections[t.id]) {
-      setToolDiscovery({ ...toolDiscovery, [t.id]: { toolId: t.id, status: "needs_connection", operations: [] } });
-      return;
-    }
+    if (toolDiscovery[t.id]) return; // already discovered
 
     setDiscoveringToolId(t.id);
     try {
@@ -191,7 +203,6 @@ export default function Configure() {
           <div className="toolsGrid">
           {pagedTools.map((t) => {
             const opsSelected = operationsFor(t.id);
-            const connected = !!toolConnections[t.id];
             const expanded = expandedToolId === t.id;
             const discovery = toolDiscovery[t.id];
             return (
@@ -216,31 +227,31 @@ export default function Configure() {
                   {t.authMode && <span className="pill">{t.authMode}</span>}
                   {t.risk && <span className="pill">{t.risk} risk</span>}
                   {opsSelected.length > 0 && <span className="pill">{opsSelected.length} operation(s)</span>}
-                  {connected && <span className="pill">Connected</span>}
                 </div>
 
                 {expanded && (
                   <div className="toolOperations" style={{ paddingTop: 8 }}>
                     {discoveringToolId === t.id && <small>Discovering operations on {t.displayName}…</small>}
 
-                    {discovery?.status === "needs_connection" && (
-                      <div className="notice">
-                        <p>Connect to {t.displayName} to see and select its individual operations.</p>
-                        <button
-                          type="button"
-                          className="btn"
-                          onClick={() => setConnectingTool({ id: t.id, name: t.displayName })}
-                        >
-                          Connect…
-                        </button>
-                      </div>
-                    )}
-
                     {discovery?.status === "not_configured" && (
                       <div className="notice">
-                        {t.displayName} uses a shared, admin-managed connection that can't be checked live —{" "}
-                        an administrator still needs to declare its allowed operations before they can be
-                        selected here{discovery.error ? `: ${discovery.error}` : "."}
+                        <p>
+                          {t.displayName} isn't ready to use yet — an administrator still needs to connect it
+                          for {coreDraft.department} before its operations can be selected
+                          here{discovery.error ? `: ${discovery.error}` : "."}
+                        </p>
+                        {(t.connectionRequested || justRequestedToolIds.has(t.id)) ? (
+                          <small>Requested — your administrator has been notified.</small>
+                        ) : (
+                          <button
+                            type="button"
+                            className="btn"
+                            disabled={requestingToolId === t.id}
+                            onClick={() => handleRequestConnection(t.id)}
+                          >
+                            {requestingToolId === t.id ? "Requesting…" : "Request this tool"}
+                          </button>
+                        )}
                       </div>
                     )}
 
@@ -382,29 +393,6 @@ export default function Configure() {
           Review &amp; Launch →
         </button>
       </div>
-      {connectingTool && (
-        <ToolConnectionModal
-          toolId={connectingTool.id}
-          toolName={connectingTool.name}
-          onClose={() => setConnectingTool(null)}
-          onConnected={(connectionId, operations, discoveryStatus) => {
-            setToolConnections({ ...toolConnections, [connectingTool.id]: connectionId });
-            // Operations discovered live with the credentials just submitted
-            // (tool_connections.create_tool_connection) — the user still has
-            // to pick which ones the agent gets; connecting alone selects none.
-            setToolDiscovery({
-              ...toolDiscovery,
-              [connectingTool.id]: {
-                toolId: connectingTool.id,
-                status: discoveryStatus === "discovered" ? "discovered" : discoveryStatus,
-                operations,
-              },
-            });
-            setExpandedToolId(connectingTool.id);
-            setConnectingTool(null);
-          }}
-        />
-      )}
     </section>
   );
 }

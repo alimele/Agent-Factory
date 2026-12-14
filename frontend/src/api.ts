@@ -74,18 +74,18 @@ export interface CatalogItem {
   accessMode?: string;
   kind?: string;
   risk?: string;
+  // True when this tool needs an admin-created Foundry connection that
+  // doesn't exist yet FOR THIS DEPARTMENT. Never means "you should
+  // connect it" — only an admin can; see connectionRequested below for
+  // what a regular user can actually do about it.
   requiresConnection?: boolean;
+  // True once someone has already filed a request for an admin to connect
+  // this tool for this department — lets the UI say "requested" instead
+  // of showing the request button again.
+  connectionRequested?: boolean;
   authMode?: string;
   transport?: string;
   provider?: string;
-}
-
-export interface ToolConnectionField {
-  key: string;
-  label: string;
-  type: "string" | "number" | "secret";
-  required?: boolean;
-  default?: string | number;
 }
 
 // ---- Per-operation MCP tool discovery/selection ----
@@ -97,7 +97,10 @@ export interface ToolOperation {
   risk?: string;
 }
 
-export type ToolDiscoveryStatus = "discovered" | "needs_connection" | "discovery_failed" | "not_configured";
+// "needs_connection" no longer occurs: every auth mode is an admin-created
+// Foundry connection (see backend tool_connection_admin.py), never
+// something the signed-in user connects themselves.
+export type ToolDiscoveryStatus = "discovered" | "discovery_failed" | "not_configured";
 
 export interface ToolOperationsResponse {
   toolId: string;
@@ -106,11 +109,57 @@ export interface ToolOperationsResponse {
   error?: string;
 }
 
-export interface ConnectToolResponse {
+// ---- Admin: connecting a tool's shared Foundry connection ----
+// One-time, admin-only setup per tool — see tool_connection_admin.py.
+// Never shown to a regular end user.
+
+export interface ToolConnectionField {
+  key: string;
+  label: string;
+  type: "string" | "number" | "secret";
+  required?: boolean;
+  default?: string | number;
+}
+
+export interface ToolConnectionFieldsResponse {
   toolId: string;
-  connectionId: string;
-  operations: ToolOperation[];
-  discoveryStatus: ToolDiscoveryStatus;
+  department: string;
+  authMode: string;
+  fields: ToolConnectionField[];
+  existingConnection: {
+    connectionName: string; authMode: string; department: string; configuredBy: string; configuredAt: string;
+  } | null;
+}
+
+export interface CreateAdminToolConnectionResponse {
+  toolId: string;
+  department: string;
+  authMode: string;
+  connectionName: string;
+}
+
+export interface AdminToolConnectionStatus {
+  configured: boolean;
+  connectionName: string | null;
+  requested: boolean;
+  requestedBy: string | null;
+  requestedAt: string | null;
+}
+
+export interface AdminToolSummary {
+  id: string;
+  displayName: string;
+  authMode: string;
+  provider: string;
+  department: string[];
+  agentFactoryReady: boolean;
+  // One entry per department this tool is approved for — only populated
+  // for connection-based auth modes (none/custom need nothing).
+  connections: Record<string, AdminToolConnectionStatus>;
+}
+
+export function listToolsAdmin(msal: IPublicClientApplication) {
+  return callApi<{ tools: AdminToolSummary[] }>(msal, "/catalog-admin/tools", { method: "GET" });
 }
 
 /** One server + the individual operations selected on it — what the
@@ -182,15 +231,11 @@ export function getCatalogForDepartment(msal: IPublicClientApplication, departme
   });
 }
 
-export function getToolConnectionSchema(msal: IPublicClientApplication, toolId: string) {
-  return callApi<{ toolId: string; fields: ToolConnectionField[] }>(
-    msal, `/blueprint/tools/${encodeURIComponent(toolId)}/schema`, { method: "GET" }
-  );
-}
-
 /** Individual MCP operations for one approved tool, grouped by server on
- * the Tools tab. "needs_connection" means: don't call this again — open the
- * connect form instead, whose success response already carries operations. */
+ * the Tools tab. "not_configured" means an admin hasn't connected this
+ * tool yet for this department (or hasn't declared mcpallowedtools for
+ * it) — the only action available to a regular user is
+ * requestToolConnection below, never a form here. */
 export function getToolOperations(
   msal: IPublicClientApplication, department: string, toolId: string
 ) {
@@ -201,12 +246,56 @@ export function getToolOperations(
   );
 }
 
-export function connectTool(
-  msal: IPublicClientApplication, toolId: string, values: Record<string, string>
+/** Files a ticket asking an admin to connect this tool for this
+ * department. Safe to call more than once — a still-pending request is
+ * just returned unchanged, not duplicated. */
+export function requestToolConnection(
+  msal: IPublicClientApplication, department: string, toolId: string
 ) {
-  return callApi<ConnectToolResponse>(
-    msal, `/blueprint/tools/${encodeURIComponent(toolId)}/connect`,
-    { method: "POST", body: JSON.stringify({ values }) }
+  return callApi<{ toolId: string; department: string; status: string }>(
+    msal,
+    `/blueprint/catalog/${encodeURIComponent(department)}/tools/${encodeURIComponent(toolId)}/request-connection`,
+    { method: "POST" }
+  );
+}
+
+// ---- Admin-only: connect a tool's shared Foundry connection ----
+// Every connection is scoped to one (tool, department) pair — see
+// tool_connection_admin.py's module docstring — so both calls below take
+// department explicitly.
+
+export function getToolConnectionFields(
+  msal: IPublicClientApplication, toolId: string, department: string
+) {
+  return callApi<ToolConnectionFieldsResponse>(
+    msal,
+    `/catalog-admin/tools/${encodeURIComponent(toolId)}/connection-fields?department=${encodeURIComponent(department)}`,
+    { method: "GET" }
+  );
+}
+
+export function createAdminToolConnection(
+  msal: IPublicClientApplication, toolId: string, department: string, values: Record<string, string>
+) {
+  return callApi<CreateAdminToolConnectionResponse>(
+    msal, `/catalog-admin/tools/${encodeURIComponent(toolId)}/connection`,
+    { method: "POST", body: JSON.stringify({ ...values, department }) }
+  );
+}
+
+export interface ToolConnectionRequest {
+  toolId: string;
+  department: string;
+  status: "pending" | "fulfilled";
+  requestedBy: string;
+  requestedAt: string;
+  fulfilledAt: string | null;
+}
+
+export function listToolRequestsAdmin(msal: IPublicClientApplication, status?: "pending" | "fulfilled") {
+  const query = status ? `?status=${encodeURIComponent(status)}` : "";
+  return callApi<{ requests: ToolConnectionRequest[] }>(
+    msal, `/catalog-admin/tool-requests${query}`, { method: "GET" }
   );
 }
 
@@ -219,7 +308,6 @@ export function compileBlueprint(
     audienceIds: string[];
     channels?: string[];
     behavior?: BehaviorPayload;
-    toolConnections?: Record<string,string>
   }
 ) {
   const { requestedBy, ...coreDraftFields } = args.coreDraft; // requestedBy is informational only, not part of the schema
@@ -232,7 +320,6 @@ export function compileBlueprint(
       audienceIds: args.audienceIds,
       channels: args.channels,
       behavior: args.behavior,
-      toolConnections: args.toolConnections,
     }),
   });
 }
@@ -246,7 +333,6 @@ export function createTestAgent(
     audienceIds: string[];
     channels?: string[];
     behavior: BehaviorPayload;
-    toolConnections?: Record<string,string>
   }
 ) {
   const { requestedBy, ...coreDraftFields } = args.coreDraft;
@@ -259,7 +345,6 @@ export function createTestAgent(
       audienceIds: args.audienceIds,
       channels: args.channels,
       behavior: args.behavior,
-      toolConnections: args.toolConnections,
     }),
   });
 }

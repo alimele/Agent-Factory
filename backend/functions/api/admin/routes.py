@@ -19,7 +19,14 @@ import logging
 import azure.functions as func
 from pydantic import BaseModel, Field, ValidationError
 
-from api.blueprint import api_center_catalog, connection_manager, template_registry, tool_discovery
+from api.blueprint import (
+    api_center_catalog,
+    connection_manager,
+    template_registry,
+    tool_connection_admin,
+    tool_connection_requests,
+    tool_discovery,
+)
 from api.blueprint.catalog_mvp import (
     AGENT_TYPES,
     DATA_CLASSIFICATIONS,
@@ -326,6 +333,158 @@ def promote_tool_route(req: func.HttpRequest) -> func.HttpResponse:
         "risk": risk,
         "agentFactoryReady": True,
         "operationCount": len(operations),
+    })
+
+
+@bp.route(route="catalog-admin/tools", methods=["GET"], auth_level=func.AuthLevel.ANONYMOUS)
+def list_tools_route(req: func.HttpRequest) -> func.HttpResponse:
+    """Every API Center tool, for the admin Tool connections page — see
+    api_center_catalog.list_all_tools()."""
+    guard = _require_admin(req)
+    if isinstance(guard, func.HttpResponse):
+        return guard
+    tools = [
+        {
+            "id": t["id"],
+            "displayName": t["display_name"],
+            "authMode": t["auth_mode"],
+            "provider": t["provider"],
+            "department": t["department"],
+            "agentFactoryReady": t["agent_factory_ready"],
+            # {department: {configured, connectionName, requested, requestedBy, requestedAt}}
+            "connections": t["connections"],
+        }
+        for t in api_center_catalog.list_all_tools()
+    ]
+    return _json_response({"tools": tools})
+
+
+@bp.route(route="catalog-admin/tool-requests", methods=["GET"], auth_level=func.AuthLevel.ANONYMOUS)
+def list_tool_requests_route(req: func.HttpRequest) -> func.HttpResponse:
+    """Pending (default) or all tool connection requests, newest first —
+    the admin page's ticket queue. ?status=pending|fulfilled, omit for all."""
+    guard = _require_admin(req)
+    if isinstance(guard, func.HttpResponse):
+        return guard
+    status = req.params.get("status")
+    requests = tool_connection_requests.list_requests(status=status)
+    return _json_response({"requests": requests})
+
+
+@bp.route(route="catalog-admin/tools/{toolId}/connection-fields", methods=["GET"], auth_level=func.AuthLevel.ANONYMOUS)
+def tool_connection_fields_route(req: func.HttpRequest) -> func.HttpResponse:
+    """
+    What the admin popup should show for this specific tool: its auth mode,
+    the fixed field list for that mode (tool_connection_admin.CONNECTION_FIELDS
+    — the same list for every tool sharing a mode, never admin-declared per
+    tool), and whether a connection already exists for the requested
+    department (?department=...; required since connections are scoped per
+    (tool, department) — see tool_connection_admin.py's module docstring).
+    """
+    guard = _require_admin(req)
+    if isinstance(guard, func.HttpResponse):
+        return guard
+
+    tool_id = req.route_params.get("toolId")
+    department = req.params.get("department")
+    if not department:
+        return _error_response("Query parameter 'department' is required", 400)
+    if department not in DEPARTMENTS:
+        return _error_response(f"Unknown department '{department}'", 400)
+
+    try:
+        auth_mode = api_center_catalog.auth_mode_for(tool_id)
+    except ValueError as exc:
+        return _error_response(str(exc), 404)
+
+    existing = tool_connection_admin.get_connection_info(tool_id, department)
+    return _json_response({
+        "toolId": tool_id,
+        "department": department,
+        "authMode": auth_mode,
+        "fields": tool_connection_admin.CONNECTION_FIELDS.get(auth_mode, []),
+        "existingConnection": existing,
+    })
+
+
+@bp.route(route="catalog-admin/tools/{toolId}/connection", methods=["POST"], auth_level=func.AuthLevel.ANONYMOUS)
+def create_tool_connection_route(req: func.HttpRequest) -> func.HttpResponse:
+    """
+    Creates (or replaces) the one Foundry connection behind this tool's
+    admin-shared auth, FOR ONE DEPARTMENT (body.department — a tool
+    approved for several departments needs one of these per department;
+    see tool_connection_admin.py's module docstring for why). Covers
+    oauth2-user-delegated too (Managed OAuth): that mode takes no fields,
+    but it's still an admin-created connection.
+
+    On success, also marks any pending connection request for this
+    (tool, department) as fulfilled — the ticket a non-admin filed from
+    Configure is what likely brought the admin here in the first place.
+    """
+    guard = _require_admin(req)
+    if isinstance(guard, func.HttpResponse):
+        return guard
+
+    tool_id = req.route_params.get("toolId")
+    try:
+        body = req.get_json()
+    except ValueError:
+        return _error_response("Request body must be JSON", 400)
+
+    department = (body or {}).pop("department", None) if isinstance(body, dict) else None
+    if not department:
+        return _error_response("'department' is required in the request body", 400)
+    if department not in DEPARTMENTS:
+        return _error_response(f"Unknown department '{department}'", 400)
+
+    try:
+        auth_mode = api_center_catalog.auth_mode_for(tool_id)
+        api = api_center_catalog.get_api_asset(tool_id)
+    except ValueError as exc:
+        return _error_response(str(exc), 404)
+
+    props = api_center_catalog._custom_props(api)
+    provider = props.get("provider") or ""
+    tool_departments = props.get("department") or []
+    if isinstance(tool_departments, str):
+        tool_departments = [tool_departments] if tool_departments else []
+    if department not in tool_departments:
+        return _error_response(
+            f"'{tool_id}' is not approved for department '{department}' — connecting it there "
+            "would never actually be reachable by that department's agents.",
+            400,
+        )
+
+    try:
+        target = api_center_catalog._runtime_uri(api_center_catalog._get_client(), tool_id)
+    except Exception as exc:
+        return _error_response(f"Could not resolve this tool's server endpoint: {exc}", 502)
+
+    try:
+        connection_name = tool_connection_admin.create_or_update_tool_connection(
+            tool_id=tool_id,
+            department=department,
+            auth_mode=auth_mode,
+            target=target,
+            provider=provider,
+            fields=body or {},
+            configured_by=guard.requester_id,
+        )
+    except tool_connection_admin.ConnectionValidationError as exc:
+        return _error_response(str(exc), 400)
+    except connection_manager.ConnectionPermissionError as exc:
+        return _error_response(str(exc), 403)
+    except connection_manager.ConnectionProvisioningError as exc:
+        return _error_response(str(exc), 502)
+
+    api_center_catalog.invalidate_tool_connection_cache()
+    tool_connection_requests.mark_fulfilled(tool_id, department)
+
+    return _json_response({
+        "toolId": tool_id,
+        "department": department,
+        "authMode": auth_mode,
+        "connectionName": connection_name,
     })
 
 

@@ -89,6 +89,13 @@ export default function Layout() {
                   <div className="num">▦</div>
                   <div><strong>Agent templates</strong></div>
                 </NavLink>
+                <NavLink
+                  to="/admin/tool-connections"
+                  className={({ isActive }) => "step" + (isActive ? " active" : "")}
+                >
+                  <div className="num">🔌</div>
+                  <div><strong>Tool connections</strong></div>
+                </NavLink>
               </div>
             </>
           )}

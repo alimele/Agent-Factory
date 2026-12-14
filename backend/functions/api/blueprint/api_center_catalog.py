@@ -14,6 +14,8 @@ from azure.core.exceptions import HttpResponseError, ResourceNotFoundError
 from azure.identity import DefaultAzureCredential
 from azure.mgmt.apicenter import ApiCenterMgmtClient
 
+from api.blueprint import tool_connection_admin, tool_connection_requests
+
 logger = logging.getLogger(__name__)
 
 _SUBSCRIPTION_ID = os.environ["AZURE_SUBSCRIPTION_ID"]
@@ -177,15 +179,34 @@ def tools_for_department(department: str) -> dict[str, dict]:
                     "department": depts,
                     "risk": normalize_risk(props.get("risk")),
                     "kind": "mcp" if _is_mcp(api) else "openapi",
-                    # oauth2-user-delegated needs a connection even before an
-                    # admin has declared a connectionschema (the loader never
-                    # sets one), since the per-user connection IS the point
-                    # of that auth mode — connectionschema alone (e.g. a
-                    # customer-supplied DB password) is the other, unrelated
-                    # reason a tool might need one.
+                    # Every connection-based mode (including
+                    # oauth2-user-delegated — see tool_connection_admin.py's
+                    # module docstring) is now a single admin-created
+                    # connection PER DEPARTMENT, never something the signed-in
+                    # user does themselves. So this is no longer "does the
+                    # current user need to connect" — it's "is this tool
+                    # unusable right now, for THIS department, because
+                    # nobody has configured its connection yet (or it was
+                    # configured for a different auth mode since)". The
+                    # Configure UI shows this as a status notice, with a
+                    # "Request" action — never a Connect form.
                     "requires_connection": (
-                        auth_mode in USER_DELEGATED_AUTH_MODES
-                        or bool(props.get("connectionschema"))
+                        requires_connection := (
+                            auth_mode in CONNECTION_AUTH_MODES
+                            and not (
+                                (info := tool_connection_admin.get_connection_info(api.name, department))
+                                and info.get("authMode") == auth_mode
+                            )
+                        )
+                    ),
+                    # Only meaningful when requires_connection is true: has
+                    # someone already filed a ticket for an admin to pick
+                    # this up, so the UI can say "requested" instead of
+                    # re-offering the Request button.
+                    "connection_requested": bool(
+                        requires_connection
+                        and (pending_request := tool_connection_requests.get_request(api.name, department))
+                        and pending_request["status"] == "pending"
                     ),
                     "auth_mode": auth_mode,
                     "transport": (props.get("mcptransport") or "streamable").strip().lower(),
@@ -247,9 +268,77 @@ def update_api_custom_properties(tool_id: str, updates: dict[str, Any]) -> None:
     # Both caches can now hold stale data for this tool (department
     # membership/risk/access-mode for the list cache, nothing spec-related
     # for the spec cache, but it's cheap to drop both rather than reason
-    # about which keys are affected).
+    # about which keys are affected). _spec_cache keys are now
+    # "<tool_id>::<department>" composites, so a single tool_id can't be
+    # popped directly — clear the whole thing; this route is infrequent.
     _tool_cache.clear()
-    _spec_cache.pop(tool_id, None)
+    _spec_cache.clear()
+
+
+def invalidate_tool_connection_cache() -> None:
+    """Call after tool_connection_admin creates/updates a connection — the
+    cached get_foundry_tool() result for that tool otherwise keeps
+    resolving to "no connection" (or the previous one) until its TTL
+    naturally expires. Clears everything rather than one tool/department
+    key, same tradeoff as update_api_custom_properties's cache clear."""
+    _spec_cache.clear()
+
+
+def list_all_tools() -> list[dict]:
+    """
+    Every API Center asset, regardless of department/agentfactoryready —
+    unlike tools_for_department, this is for catalog admins who need to see
+    (and connect/promote) a tool BEFORE it's ready for end users, not just
+    what's already approved. Not cached: this is an admin screen, hit far
+    less often than the end-user catalog, and always wants current
+    connection status.
+    """
+    client = _get_client()
+    result = []
+    apis = client.apis.list(
+        resource_group_name=_RESOURCE_GROUP,
+        service_name=_SERVICE_NAME,
+        workspace_name=_WORKSPACE_NAME,
+    )
+    for api in apis:
+        props = _custom_props(api)
+        auth_mode = normalize_auth_mode(props.get("foundryauthmode"))
+        depts = props.get("department") or []
+        if isinstance(depts, str):
+            depts = [depts] if depts else []
+
+        # Per-department connection + pending-request status — only
+        # meaningful for connection-based modes, and only for departments
+        # this tool is actually approved for (connecting it for a
+        # department it doesn't serve would be pointless).
+        connections: dict[str, dict] = {}
+        if auth_mode in CONNECTION_AUTH_MODES:
+            for dept in depts:
+                info = tool_connection_admin.get_connection_info(api.name, dept)
+                configured = bool(info and info.get("authMode") == auth_mode)
+                pending = None
+                if not configured:
+                    request = tool_connection_requests.get_request(api.name, dept)
+                    if request and request["status"] == "pending":
+                        pending = request
+                connections[dept] = {
+                    "configured": configured,
+                    "connectionName": info.get("connectionName") if info else None,
+                    "requested": pending is not None,
+                    "requestedBy": pending.get("requestedBy") if pending else None,
+                    "requestedAt": pending.get("requestedAt") if pending else None,
+                }
+
+        result.append({
+            "id": api.name,
+            "display_name": _properties(api).get("title", api.name),
+            "auth_mode": auth_mode,
+            "provider": props.get("provider") or "",
+            "department": depts,
+            "agent_factory_ready": props.get("agentfactoryready") is True,
+            "connections": connections,
+        })
+    return result
 
 
 def approved_tool_ids(department: str) -> set[str]:
@@ -282,7 +371,7 @@ def _runtime_uri(client: ApiCenterMgmtClient, api_name: str) -> str:
     raise ValueError(f"API Center asset '{api_name}' has no active deployment with a runtime_uri set")
 
 
-def _get_foundry_mcp_tool(client: ApiCenterMgmtClient, api_name: str, api) -> dict:
+def _get_foundry_mcp_tool(client: ApiCenterMgmtClient, api_name: str, api, department: str) -> dict:
     props = _custom_props(api)
     server_url = _runtime_uri(client, api_name)
 
@@ -309,20 +398,21 @@ def _get_foundry_mcp_tool(client: ApiCenterMgmtClient, api_name: str, api) -> di
         mcp_config["allowed_tools"] = allowed_tools
 
     # foundryauthmode, matching the schema the Foundry registry loader now
-    # writes (see module docstring / load_registry_to_apic.py):
+    # writes (see module docstring / load_registry_to_apic.py). API Center's
+    # metadata schema is fixed and has no room for a connection identifier,
+    # so which Foundry connection backs a connection-based mode is tracked
+    # in Azure App Configuration instead — see tool_connection_admin.py.
     #  - "none": no auth, for a server deliberately left open.
     #  - "apikey" / "oauth2-shared" / "managed-identity" / "agent-identity":
-    #    one admin-configured Foundry project connection, shared by every
-    #    user of the tool — `foundryconnectionid`. No secret of any kind is
-    #    stored in this app or in API Center; Foundry resolves the
-    #    connection's real credential at agent-runtime.
-    #  - "oauth2-user-delegated": also a project_connection_id, but a
-    #    per-user one created on demand via tool_connections.py, not an
-    #    admin-shared `foundryconnectionid` — see USER_DELEGATED_AUTH_MODES.
-    #    A missing `foundryconnectionid` here is therefore expected, not an
-    #    error: foundry_service.py::_build_tools() raises its own clear
-    #    error at actual build time if no per-user connection has been
-    #    created either, via `requires_connection` below.
+    #    one admin-created Foundry project connection, shared by every user
+    #    of the tool. No secret of any kind is stored in this app; Foundry
+    #    resolves the connection's real credential at agent-runtime.
+    #  - "oauth2-user-delegated": ALSO one admin-created connection (Managed
+    #    OAuth, no credentials at all) — NOT a per-user connection. Foundry
+    #    itself handles per-user consent and token isolation automatically
+    #    at agent-run-time, using that one connection; there is nothing for
+    #    this app to create per user. See tool_connection_admin.py's module
+    #    docstring for the Microsoft docs this is confirmed from.
     #  - "custom": the Function App's own env-var header. The value is
     #    NEVER stored as an API Center custom property (that would be a
     #    plaintext secret sitting in catalog metadata) — only the *name* of
@@ -331,18 +421,23 @@ def _get_foundry_mcp_tool(client: ApiCenterMgmtClient, api_name: str, api) -> di
     #    server's key in this app's settings (ideally sourced from Key
     #    Vault via an @Microsoft.KeyVault(...) app setting reference).
     auth_mode = normalize_auth_mode(props.get("foundryauthmode"))
-    mcp_config["requires_connection"] = auth_mode in USER_DELEGATED_AUTH_MODES
+    # Every connection-based mode is now "admin creates one connection per
+    # DEPARTMENT, nothing per-user" — see docstring above — so this is no
+    # longer a distinct per-user-connection signal; kept only so callers
+    # (the Configure UI) can still show "needs admin setup" for an
+    # unconfigured connection-based tool, same as before.
+    mcp_config["requires_connection"] = auth_mode in CONNECTION_AUTH_MODES
     if auth_mode in CONNECTION_AUTH_MODES:
-        connection_id = props.get("foundryconnectionid")
-        if connection_id:
-            mcp_config["project_connection_id"] = connection_id
-        elif auth_mode in ADMIN_SHARED_AUTH_MODES:
+        connection_info = tool_connection_admin.get_connection_info(api_name, department)
+        if connection_info and connection_info.get("authMode") == auth_mode:
+            mcp_config["project_connection_id"] = connection_info["connectionName"]
+        else:
             raise ValueError(
-                f"MCP tool '{api_name}' uses admin-shared auth mode '{auth_mode}' "
-                "but has no foundryconnectionid set"
+                f"MCP tool '{api_name}' uses auth mode '{auth_mode}' but has no admin-created "
+                f"Foundry connection for department '{department}' yet (or its connection was "
+                "created for a different auth mode) — use the catalog admin's \"Connect tool\" "
+                "action first."
             )
-        # else: oauth2-user-delegated with no admin connection — expected;
-        # resolved per-user at build time instead (see docstring above).
     elif auth_mode == "custom":
         env_var_name = props.get("foundryfunctionkeyenvvar")
         key_value = os.environ.get(env_var_name, "") if env_var_name else ""
@@ -357,7 +452,7 @@ def _get_foundry_mcp_tool(client: ApiCenterMgmtClient, api_name: str, api) -> di
     return {"type": "mcp", "mcp": mcp_config}
 
 
-def _get_foundry_openapi_tool(client: ApiCenterMgmtClient, api_name: str, api) -> dict:
+def _get_foundry_openapi_tool(client: ApiCenterMgmtClient, api_name: str, api, department: str) -> dict:
     versions = list(
         client.api_versions.list(
             resource_group_name=_RESOURCE_GROUP,
@@ -410,23 +505,20 @@ def _get_foundry_openapi_tool(client: ApiCenterMgmtClient, api_name: str, api) -
     props = _custom_props(api)
     auth_mode = normalize_auth_mode(props.get("foundryauthmode"))
 
-    # OpenAPI tools predate the per-operation MCP path above and, unlike it,
-    # have no mechanism for a per-user connection override at build time
-    # (foundry_service.py only applies the `tool_connections` override to
-    # MCP tools) — so every connection-based auth mode is treated as
-    # admin-shared here, including oauth2-user-delegated, and a missing
-    # foundryconnectionid always raises. In practice this path is currently
-    # unused: every bulk-imported server is kind="mcp".
+    # In practice this path is currently unused: every bulk-imported server
+    # is kind="mcp". Same connection resolution as _get_foundry_mcp_tool —
+    # see tool_connection_admin.py.
     if auth_mode == "none":
         auth = {"type": "anonymous"}
     elif auth_mode in CONNECTION_AUTH_MODES:
-        connection_id = props.get("foundryconnectionid")
-        if not connection_id:
+        connection_info = tool_connection_admin.get_connection_info(api_name, department)
+        if not connection_info or connection_info.get("authMode") != auth_mode:
             raise ValueError(
-                f"API Center tool '{api_name}' uses auth mode '{auth_mode}' but has "
-                "no foundryconnectionid set"
+                f"API Center tool '{api_name}' uses auth mode '{auth_mode}' but has no "
+                f"admin-created Foundry connection for department '{department}' yet (or its "
+                "connection was created for a different auth mode)"
             )
-        auth = {"type": "connection", "connection_id": connection_id}
+        auth = {"type": "connection", "connection_id": connection_info["connectionName"]}
     elif auth_mode == "custom":
         raise ValueError(
             f"API Center tool '{api_name}' uses auth mode 'custom', which isn't "
@@ -562,13 +654,19 @@ def get_mcp_discovery_target(tool_id: str) -> tuple[str, dict[str, str], str]:
     return server_url, headers, transport
 
 
-def get_foundry_tool(api_name: str) -> dict:
+def get_foundry_tool(api_name: str, department: str) -> dict:
     """
     Returns either {"type": "openapi", "openapi": {...}} or
     {"type": "mcp", "mcp": {...}} — foundry_service.py::_build_tools()
     branches on "type" to build the matching SDK tool object.
+
+    `department` matters because a connection-based tool's connection is
+    scoped per (tool, department) — see tool_connection_admin.py's module
+    docstring — so the same tool resolves to a different
+    project_connection_id depending which department's agent is asking.
     """
-    cached = _cache_get(_spec_cache, api_name)
+    cache_key = f"{api_name}::{department}"
+    cached = _cache_get(_spec_cache, cache_key)
     if cached is not None:
         return cached
 
@@ -584,9 +682,9 @@ def get_foundry_tool(api_name: str) -> dict:
         raise ValueError(f"API Center asset '{api_name}' not found")
 
     if _is_mcp(api):
-        foundry_tool = _get_foundry_mcp_tool(client, api_name, api)
+        foundry_tool = _get_foundry_mcp_tool(client, api_name, api, department)
     else:
-        foundry_tool = _get_foundry_openapi_tool(client, api_name, api)
+        foundry_tool = _get_foundry_openapi_tool(client, api_name, api, department)
 
-    _cache_set(_spec_cache, api_name, foundry_tool, _SPEC_CACHE_TTL_SECONDS)
+    _cache_set(_spec_cache, cache_key, foundry_tool, _SPEC_CACHE_TTL_SECONDS)
     return foundry_tool

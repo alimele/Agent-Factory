@@ -1,4 +1,16 @@
 """
+NOT CURRENTLY WIRED UP — no route in function_app.py calls into this
+module anymore, and nothing imports it. Keeping the file rather than
+deleting it since it may be useful if a genuinely per-user "bring your own
+credential" auth mode is ever added to the 7 in foundryauthmode, but as
+confirmed from Microsoft's docs (see tool_connection_admin.py's module
+docstring), NONE of the current 7 — including oauth2-user-delegated —
+actually need this: every one of them resolves to a single admin-created
+Foundry connection, and Foundry itself handles any true per-user consent
+(the oauth2-user-delegated case) automatically at agent-run-time. If you
+reintroduce a route that calls this, re-verify that assumption still
+holds for whatever you're adding it for.
+
 Per-user Foundry project connections for tools that need user-supplied
 connection details (e.g. a customer's own Postgres database), as opposed
 to tools with one fixed, shared deployment.
@@ -136,7 +148,7 @@ def _credentials_for_storage(cleaned: dict[str, str], header_map: dict[str, str]
     return result
 
 
-def discover_with_values(tool_id: str, values: dict[str, Any]) -> list[dict[str, Any]]:
+def discover_with_values(tool_id: str, department: str, values: dict[str, Any]) -> list[dict[str, Any]]:
     """
     Live `tools/list` discovery against an individually-authenticated MCP
     server, using the exact values the user just submitted on the dynamic
@@ -151,7 +163,7 @@ def discover_with_values(tool_id: str, values: dict[str, Any]) -> list[dict[str,
     if not header_map:
         return []
     headers = _values_to_headers(values, header_map)
-    mcp_config = api_center_catalog.get_foundry_tool(tool_id)["mcp"]
+    mcp_config = api_center_catalog.get_foundry_tool(tool_id, department)["mcp"]
     server_url = mcp_config["server_url"]
     transport = mcp_config.get("transport", "streamable")
     return mcp_client.discover_tools(server_url, auth_headers=headers, transport=transport)
@@ -181,7 +193,7 @@ def connection_name_for(tool_id: str, owner_email: str) -> str:
     return f"tool-{cleaned_tool}-{owner_hash}"[:64].rstrip("-")
 
 
-def create_tool_connection(tool_id: str, owner_email: str, values: dict[str, Any]) -> dict[str, Any]:
+def create_tool_connection(tool_id: str, department: str, owner_email: str, values: dict[str, Any]) -> dict[str, Any]:
     """
     Returns {"connectionId": ..., "operations": [...], "discoveryStatus": ...}.
 
@@ -220,13 +232,13 @@ def create_tool_connection(tool_id: str, owner_email: str, values: dict[str, Any
     # The MCP server's own address — admin-registered once, shared by
     # everyone. Raises the same ValueError you saw originally if nobody's
     # registered a deployment for this tool type yet.
-    server_url = api_center_catalog.get_foundry_tool(tool_id)["mcp"]["server_url"]
+    server_url = api_center_catalog.get_foundry_tool(tool_id, department)["mcp"]["server_url"]
 
     header_map = get_header_map(tool_id)
     operations: list[dict[str, Any]] = []
     discovery_status = "not_configured"
     try:
-        operations = discover_with_values(tool_id, cleaned)
+        operations = discover_with_values(tool_id, department, cleaned)
         discovery_status = "discovered" if header_map else "not_configured"
     except (mcp_client.MCPDiscoveryError, PermissionError) as exc:
         logger.warning("Operation discovery failed for tool=%s owner=%s: %s", tool_id, owner_email, exc)

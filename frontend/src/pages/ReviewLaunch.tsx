@@ -18,7 +18,7 @@ export default function ReviewLaunch() {
   const navigate = useNavigate();
   const {
     agentId, templateId, coreDraft, selectedKnowledgeIds, toolSelections, selectedAudienceIds,
-    behavior, createdAgent, setCreatedAgent, toolConnections,
+    behavior, createdAgent, setCreatedAgent,
   } = useBlueprint();
 
   const [busy, setBusy] = useState<"launch" | "test" | null>(null);
@@ -46,7 +46,7 @@ export default function ReviewLaunch() {
       setStage("Compiling blueprint…");
       const compiled = await compileBlueprint(instance, {
         coreDraft: coreDraft!, knowledgeSourceIds: selectedKnowledgeIds, toolSelections,
-        audienceIds: selectedAudienceIds, behavior, toolConnections,
+        audienceIds: selectedAudienceIds, behavior,
       });
 
       setStage("Running the governance policy gate…");
@@ -66,7 +66,7 @@ export default function ReviewLaunch() {
         setStage("Creating the development agent in Foundry…");
         const response = await createTestAgent(instance, {
           coreDraft: coreDraft!, knowledgeSourceIds: selectedKnowledgeIds, toolSelections,
-          audienceIds: selectedAudienceIds, behavior, toolConnections,
+          audienceIds: selectedAudienceIds, behavior,
         });
         setCreatedAgent(response.agent);
         if (agentId) {

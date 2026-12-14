@@ -60,8 +60,6 @@ interface BlueprintState {
   setToolDiscovery: (v: Record<string, ToolOperationsResponse>) => void;
   selectedAudienceIds: string[];
   setSelectedAudienceIds: (v: string[]) => void;
-  toolConnections: Record<string, string>; // serverId -> connectionId
-  setToolConnections: (v: Record<string, string>) => void;
   behavior: BehaviorPreferences;
   setBehavior: (v: BehaviorPreferences) => void;
   compileResult: CompileResponse | null;
@@ -89,7 +87,6 @@ export function BlueprintProvider({ children }: { children: ReactNode }) {
   const [toolSelections, setToolSelections] = useState<ToolSelection[]>([]);
   const [toolDiscovery, setToolDiscovery] = useState<Record<string, ToolOperationsResponse>>({});
   const [selectedAudienceIds, setSelectedAudienceIds] = useState<string[]>([]);
-  const [toolConnections, setToolConnections] = useState<Record<string, string>>({});
 
   function setToolOperations(serverId: string, operations: string[]) {
     setToolSelections((prev) => {
@@ -114,7 +111,6 @@ export function BlueprintProvider({ children }: { children: ReactNode }) {
     // Per-user tool connections aren't reusable across sessions/devices by
     // this backend by design (see tool_connections.py) — the user
     // reconnects on resume, which also re-runs discovery for that server.
-    setToolConnections({});
     setBehavior({ ...defaultBehavior, ...(record.behavior as Partial<BehaviorPreferences>) });
     setCompileResult(
       record.blueprint && record.foundryPayload
@@ -147,7 +143,6 @@ export function BlueprintProvider({ children }: { children: ReactNode }) {
     setToolSelections([]);
     setToolDiscovery({});
     setSelectedAudienceIds([]);
-    setToolConnections({});
     setBehavior(defaultBehavior);
     setCompileResult(null);
     setCreatedAgent(null);
@@ -160,7 +155,7 @@ export function BlueprintProvider({ children }: { children: ReactNode }) {
       description, setDescription, coreDraft, setCoreDraft, catalog, setCatalog,
       selectedKnowledgeIds, setSelectedKnowledgeIds,
       toolSelections, setToolSelections, setToolOperations, toolDiscovery, setToolDiscovery,
-      selectedAudienceIds, setSelectedAudienceIds, toolConnections, setToolConnections, behavior, setBehavior,
+      selectedAudienceIds, setSelectedAudienceIds, behavior, setBehavior,
       compileResult, setCompileResult, createdAgent, setCreatedAgent, agentCreated, setAgentCreated,
       loadRecord, resetForNewAgent,
     }}>
