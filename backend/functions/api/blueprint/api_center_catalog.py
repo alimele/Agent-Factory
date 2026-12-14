@@ -596,6 +596,22 @@ def operation_risk_overrides(tool_id: str) -> dict[str, str]:
     return parsed if isinstance(parsed, dict) else {}
 
 
+class SharedAuthMisconfigured(ValueError):
+    """
+    Raised only for 'none'/'custom' — modes that need no admin-created
+    connection at all — when this backend's OWN ability to call the tool
+    directly is itself broken (custom's env var app setting missing/empty).
+    Deliberately a DIFFERENT class from the plain ValueError
+    get_mcp_discovery_target raises for a genuinely connection-based mode
+    (apikey, oauth2-shared, oauth2-user-delegated, managed-identity,
+    agent-identity), so callers (tool_discovery.discover_operations) can
+    tell "fix this app's settings" apart from "an admin needs to connect
+    this tool" and never conflate the two — connecting a 'custom' tool
+    isn't even possible (it has no connection to create), so misreporting
+    this as needing one would send an admin to a page that can't fix it.
+    """
+
+
 def _shared_mcp_auth_headers(api) -> Optional[dict[str, str]]:
     """
     Headers this Function App can itself attach to a direct MCP request for
@@ -617,7 +633,7 @@ def _shared_mcp_auth_headers(api) -> Optional[dict[str, str]]:
         env_var_name = props.get("foundryfunctionkeyenvvar")
         key_value = os.environ.get(env_var_name, "") if env_var_name else ""
         if not key_value:
-            raise ValueError(
+            raise SharedAuthMisconfigured(
                 f"MCP tool uses auth mode 'custom' but its key env var "
                 f"'{env_var_name}' is unset on this Function App"
             )

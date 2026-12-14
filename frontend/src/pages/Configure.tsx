@@ -32,15 +32,21 @@ export default function Configure() {
   // state) when rendering.
   const [justRequestedToolIds, setJustRequestedToolIds] = useState<Set<string>>(new Set());
   const [requestingToolId, setRequestingToolId] = useState<string | null>(null);
+  // Keyed by tool id so one tool's failed request doesn't blank out
+  // another's — shown inline next to that tool's button, not swallowed.
+  const [requestErrors, setRequestErrors] = useState<Record<string, string>>({});
 
   async function handleRequestConnection(toolId: string) {
     setRequestingToolId(toolId);
+    setRequestErrors((prev) => ({ ...prev, [toolId]: "" }));
     try {
       await requestToolConnection(instance, coreDraft!.department, toolId);
       setJustRequestedToolIds((prev) => new Set(prev).add(toolId));
-    } catch {
-      // Swallow — the button just stays as "Request" so the user can retry;
-      // no durable state changed, so there's nothing to roll back.
+    } catch (e) {
+      setRequestErrors((prev) => ({
+        ...prev,
+        [toolId]: e instanceof Error ? e.message : "Request failed.",
+      }));
     } finally {
       setRequestingToolId(null);
     }
@@ -243,14 +249,21 @@ export default function Configure() {
                         {(t.connectionRequested || justRequestedToolIds.has(t.id)) ? (
                           <small>Requested — your administrator has been notified.</small>
                         ) : (
-                          <button
-                            type="button"
-                            className="btn"
-                            disabled={requestingToolId === t.id}
-                            onClick={() => handleRequestConnection(t.id)}
-                          >
-                            {requestingToolId === t.id ? "Requesting…" : "Request this tool"}
-                          </button>
+                          <>
+                            <button
+                              type="button"
+                              className="btn"
+                              disabled={requestingToolId === t.id}
+                              onClick={() => handleRequestConnection(t.id)}
+                            >
+                              {requestingToolId === t.id ? "Requesting…" : "Request this tool"}
+                            </button>
+                            {requestErrors[t.id] && (
+                              <div className="notice errorNotice" style={{ marginTop: 8 }}>
+                                {requestErrors[t.id]}
+                              </div>
+                            )}
+                          </>
                         )}
                       </div>
                     )}

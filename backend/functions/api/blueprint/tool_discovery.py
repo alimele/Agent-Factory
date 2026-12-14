@@ -139,6 +139,16 @@ def discover_operations(tool_id: str) -> dict:
     """
     try:
         server_url, headers, transport = api_center_catalog.get_mcp_discovery_target(tool_id)
+    except api_center_catalog.SharedAuthMisconfigured as exc:
+        # 'none'/'custom' never need an admin-created connection at all —
+        # this is THIS APP's own config being broken (custom's env var app
+        # setting missing/empty), not something an admin "connecting the
+        # tool" could ever fix (there's no connection to create). Must be
+        # reported distinctly from the ValueError case below, or the Tools
+        # page would wrongly offer "Request this tool", and a ticket filed
+        # against it would sit forever unfulfillable.
+        logger.warning("Shared-auth tool is misconfigured: tool=%s: %s", tool_id, exc)
+        return {"status": "discovery_failed", "operations": [], "error": str(exc)}
     except ValueError:
         # Every connection-based mode is admin-shared now (including
         # oauth2-user-delegated — see module docstring), and genuinely not
