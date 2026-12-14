@@ -125,3 +125,199 @@ body{
 .chatInputRow .input{flex:1}
 
 @media(max-width:600px){.templateGrid{grid-template-columns:1fr}}
+
+/* =====================================================================
+   CREDO visual refresh — presentation only. Existing component classes,
+   routes, controls and application logic are intentionally unchanged.
+   ===================================================================== */
+:root{
+  --ink:#17243b;
+  --muted:#69778d;
+  --line:#e2e8f0;
+  --panel:#f5f7fb;
+  --brand:#5754d9;
+  --brand2:#eeedff;
+  --green:#138568;
+  --amber:#a96a12;
+  --shadow:0 10px 30px rgba(26,39,72,.07);
+  --shadow-hover:0 16px 38px rgba(26,39,72,.12);
+  --navy:#17223b;
+  --navy-soft:#202e4b;
+  --coral:#f0785f;
+  --mint:#dff5ed;
+}
+html{background:#f4f6fb}
+body{margin:0;color:var(--ink);font-family:Inter,"Aptos",-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:#f4f6fb;background-image:radial-gradient(circle at 90% 0%,rgba(105,99,226,.07),transparent 27%),radial-gradient(circle at 5% 70%,rgba(240,120,95,.045),transparent 24%);font-size:14px;-webkit-font-smoothing:antialiased}
+button,input,textarea,select{font:inherit}
+button{cursor:pointer}
+.app{min-height:100vh}
+.top{height:76px;flex:none;padding:0 34px;background:#fff;border:0;border-bottom:1px solid #e8edf4;box-shadow:0 3px 14px rgba(22,35,59,.035);position:relative;z-index:2}
+.top:after{content:"";position:absolute;left:0;bottom:-1px;width:210px;height:2px;background:linear-gradient(90deg,var(--brand),var(--coral));opacity:.9}
+.brand{gap:13px}
+.logo,.signinLogo{width:42px;height:42px;border-radius:13px;background:linear-gradient(145deg,#716ce9,#4d49c6);box-shadow:0 6px 14px rgba(87,84,217,.24);font-size:20px;letter-spacing:-.06em}
+.brand b{font-size:15px;letter-spacing:-.025em;color:#1c2942}
+.brand small{font-size:10px;letter-spacing:.055em;color:#8792a5;margin-top:3px}
+.top>.btn{border:1px solid #e3e8f0;border-radius:9px;background:#fff;padding:9px 14px;color:#647189}
+.top>.btn:hover{border-color:#c9c7fb;color:var(--brand);background:#fafaff}
+.layout{min-height:calc(100vh - 76px)}
+.side{width:252px;padding:28px 17px;background:linear-gradient(180deg,var(--navy) 0%,#1d2a45 100%);border:0;color:#fff;position:relative;overflow:hidden}
+.side:after{content:"";position:absolute;left:0;right:0;bottom:0;height:150px;pointer-events:none;background:linear-gradient(0deg,rgba(87,84,217,.14),transparent)}
+.sideTitle{color:#94a2bb;font-size:9px;letter-spacing:.15em;margin:2px 12px 13px}
+.steps{gap:5px;position:relative;z-index:1}
+.step{position:relative;min-height:43px;padding:11px 12px;border-radius:10px;color:#c1cadd;transition:background .18s,color .18s,transform .18s}
+.step:not(.locked):hover{background:rgba(255,255,255,.075);color:#fff;transform:translateX(2px)}
+.step.active{color:#fff;background:linear-gradient(100deg,rgba(112,107,239,.28),rgba(112,107,239,.12));box-shadow:inset 3px 0 0 #9b98ff}
+.step.active:after{content:"";position:absolute;right:12px;width:6px;height:6px;border-radius:50%;background:#a6a3ff;box-shadow:0 0 0 4px rgba(166,163,255,.12)}
+.step.locked{opacity:.42}
+.step strong{font-size:12px;font-weight:650;letter-spacing:.005em}
+.step span{color:#9ca9c0;font-size:10px}
+.side .num{width:25px;height:25px;border-radius:8px;background:rgba(255,255,255,.09);color:#b8c3d7}
+.side .active .num{background:#7772eb;color:#fff}
+.side .sideTitle[style]{margin-top:30px!important;padding-top:22px;border-top:1px solid rgba(255,255,255,.1)}
+.main{background:transparent;overflow-x:hidden}
+.content{max-width:1240px;padding:44px clamp(24px,4vw,58px) 72px}
+.page{animation:pageEnter .28s ease both}
+@keyframes pageEnter{from{opacity:.5;transform:translateY(5px)}to{opacity:1;transform:translateY(0)}}
+.eyebrow{display:flex;align-items:center;gap:9px;color:#7774d9;font-size:9px;font-weight:850;letter-spacing:.17em;margin-bottom:13px}
+.eyebrow:before{content:"";display:block;width:18px;height:2px;border-radius:2px;background:var(--coral)}
+.pageTitle{font-family:Georgia,"Times New Roman",serif;font-size:clamp(30px,3vw,39px);font-weight:600;line-height:1.12;letter-spacing:-.045em;color:#1b2942;margin:0 0 12px}
+.pageIntro{max-width:780px;font-size:13px;line-height:1.75;color:#718097;margin:0 0 29px}
+.pageIntro.compact{margin-top:5px;font-size:12px}
+.sectionTitle{font-family:Georgia,"Times New Roman",serif;font-size:19px;font-weight:600;letter-spacing:-.025em;color:#26344d}
+.sectionHeading{align-items:center;margin-bottom:16px}
+.card{padding:23px;border:1px solid #e5eaf2;border-radius:15px;background:#fff;box-shadow:0 5px 20px rgba(30,45,76,.045)}
+.card+.card{margin-top:16px}
+.schematicCard:before,.schematicCard:after{display:none}
+.formCard{margin-top:24px}
+.formGrid{gap:21px 22px}
+.label{font-size:11px;font-weight:750;color:#35435b;margin-bottom:8px}
+.input,.textarea,.select{min-height:42px;border:1px solid #dce3ed;border-radius:9px;padding:11px 13px;color:#1d2a42;background:#fbfcfe;font-size:12px;transition:border-color .16s,box-shadow .16s,background .16s}
+.input:hover,.textarea:hover,.select:hover{border-color:#c2c9e0}
+.input:focus,.textarea:focus,.select:focus{background:#fff;border-color:#7773e8;box-shadow:0 0 0 3px rgba(87,84,217,.12)}
+.textarea{min-height:130px;line-height:1.65}
+.fieldHint{color:#8490a4;font-size:10px;line-height:1.55;margin-top:8px}
+.btn{min-height:39px;border-radius:9px;padding:10px 16px;border:1px solid #e0e6ef;background:#fff;color:#4e5c73;font-size:11px;font-weight:750;transition:transform .16s,box-shadow .16s,background .16s,border-color .16s}
+.btn:not(:disabled):hover{transform:translateY(-1px);border-color:#c9c8f5;box-shadow:0 6px 15px rgba(38,47,94,.09)}
+.btn.primary{border-color:var(--brand);background:linear-gradient(115deg,#6864e5,#514dc9);color:#fff;box-shadow:0 5px 12px rgba(87,84,217,.19)}
+.btn.primary:not(:disabled):hover{background:linear-gradient(115deg,#7773ee,#5752d5);box-shadow:0 8px 18px rgba(87,84,217,.25)}
+.btn:disabled{opacity:.48;box-shadow:none}
+.pageActions{margin-top:28px;padding-top:18px;border-top:1px solid #e9edf4}
+.notice{border:1px solid #dedcff;border-radius:10px;background:#f2f1ff;color:#5551bd;padding:13px 15px;font-size:11px;line-height:1.6}
+.notice.warn{background:#fff7e8;border-color:#f3dfb8;color:#95600f}
+.notice.errorNotice{background:#fff1ef;border-color:#f4d2cc;color:#ae493e}
+.error{color:#bd453b}
+.pill{padding:5px 9px;border-radius:99px;background:#f0f2f7;color:#68758b;font-size:9px;font-weight:800;letter-spacing:.02em}
+.pill.green{background:#e3f6ef;color:#147a5c}
+.pill.amber{background:#fff3dc;color:#98600d}
+.catalog{border:1px solid #e5eaf2;border-radius:13px;box-shadow:0 4px 14px rgba(30,45,76,.035)}
+.row{padding:15px 17px;border-bottom-color:#edf0f5;transition:background .15s}
+.row:hover{background:#fafaff}
+.rowMain b{font-size:12px;color:#2b3952}
+.rowMain small{font-size:10px;color:#8995a8;line-height:1.45}
+.check{border-radius:6px;border-color:#cbd4e2}
+.check.on{background:var(--brand);border-color:var(--brand)}
+.blueprint{gap:11px}
+.bp{padding:15px;border-radius:12px;background:linear-gradient(145deg,#fff,#fafaff);border-color:#e6e8f6}
+.bp b{font-size:12px;color:#2a3852}
+.bp small{font-size:10px;color:#8994a7}
+.choiceGrid{gap:13px}
+.choiceCard{min-height:145px;padding:17px;border-radius:13px;border-color:#e2e7f0;transition:transform .16s,border-color .16s,box-shadow .16s,background .16s}
+.choiceCard:hover{transform:translateY(-2px);border-color:#c7c5f4;box-shadow:0 8px 20px rgba(40,46,92,.07)}
+.choiceCard.selected{background:linear-gradient(145deg,#f5f4ff,#fff);border-color:#7773e8;box-shadow:inset 0 0 0 1px #7773e8,0 7px 18px rgba(87,84,217,.08)}
+.choiceIcon{width:35px;height:35px;border-radius:10px;background:#eeedff;color:#5b57d2}
+.choiceCard strong{font-size:12px;color:#26344c}
+.choiceCard small{font-size:10px;color:#77849a;line-height:1.55}
+.selectedMark{color:#5e59d6}
+.tabBar{gap:5px;margin:22px 0 20px;border-bottom:1px solid #e5eaf2}
+.tab{padding:11px 15px;color:#7a879a;font-size:11px;border-bottom-width:2px}
+.tab.active{color:#5753cf;border-bottom-color:#6864df}
+.tabCount{background:#eeedff;color:#5b57d2}
+.optionCard{padding:16px 18px;border:1px solid #e6eaf1;border-radius:12px;background:#fbfcfe}
+.optionCard strong{font-size:12px;color:#2a3850}
+.toggleCheck:checked{background:#625edb}
+.ruleRow{padding:17px 2px;border-bottom-color:#edf0f5}
+.ruleRow strong{font-size:12px;color:#2d3a53}
+.ruleRow small{font-size:10px;line-height:1.5;color:#7e8a9e}
+.securitySummary{border-color:#e4e5f7;border-radius:13px;background:linear-gradient(100deg,#f5f4ff,#fff);padding:17px}
+.securityIcon,.resourceIcon{width:40px;height:40px;border-radius:11px;background:#eeedff;color:#5c58d5}
+.securitySummary strong{color:#293750}
+.securitySummary p{color:#78859a}
+.audienceRow{padding:16px;border-bottom-color:#edf0f5}
+.audienceRow.isSelected{background:#f6f5ff}
+.audienceCopy strong{font-size:12px;color:#2b3952}
+.audienceCopy small{font-size:10px;color:#8490a4}
+.emptyState{padding:34px 24px;border:1px dashed #cbd3e2;border-radius:14px;background:rgba(255,255,255,.65);color:#78859a}
+.emptyState strong{font-family:Georgia,"Times New Roman",serif;font-size:17px;font-weight:600;color:#2b3952}
+.emptyState p{font-size:11px;line-height:1.6}
+.summaryGrid{gap:12px}
+.summaryCard{padding:16px;border-radius:12px;background:linear-gradient(150deg,#fff,#fbfcff);border-color:#e5eaf2}
+.summaryCard>span{font-size:9px;letter-spacing:.07em;text-transform:uppercase;color:#8792a5}
+.summaryCard strong{font-size:13px;color:#26354e}
+.summaryCard small{font-size:10px;color:#7d899d}
+.resourceGrid{gap:13px}
+.resourceCard{padding:17px;border-radius:13px;border-color:#e5eaf2;box-shadow:0 4px 14px rgba(30,45,76,.03)}
+.resourceHead{margin-bottom:15px}
+.resourceCard>strong{font-size:12px;color:#2b3952}
+.resourceCard ul{font-size:10px;color:#66748a;line-height:1.8}
+.compilePanel{border:0;border-radius:15px;background:linear-gradient(115deg,#252d59,#4948a8);color:#fff;box-shadow:0 12px 26px rgba(40,43,105,.16);padding:23px}
+.compilePanel .btn{background:#fff;color:#4948a8;border-color:#fff}
+.compileCopy strong{font-size:15px;color:#fff}
+.compileCopy p{color:#d4d7f4}
+.compileIcon{background:rgba(255,255,255,.13);color:#fff}
+.policyPanel{border-radius:13px}
+.policyResult{border-radius:12px;padding:15px}
+.checkResult{padding:14px 0;border-top-color:#edf0f5}
+.checkStatus{border-radius:8px}
+.technicalDetails{border-color:#e4e9f1;border-radius:12px;background:#fbfcfe}
+.technicalDetails pre{border:1px solid #e8edf4;background:#f5f7fb;border-radius:9px;color:#3e4c63}
+.templateGroup{margin-top:30px}
+.templateGroup:first-child{margin-top:0}
+.templateGrid{gap:15px;margin-top:14px}
+.templateCard,.agentCard{position:relative;overflow:hidden;padding:19px;border:1px solid #e4e9f2;border-radius:14px;background:#fff;box-shadow:0 5px 18px rgba(29,43,73,.045);transition:transform .18s,border-color .18s,box-shadow .18s}
+.templateCard:after,.agentCard:after{content:"";position:absolute;left:0;top:0;width:3px;height:0;background:linear-gradient(180deg,var(--brand),var(--coral));transition:height .18s}
+.templateCard:not(:disabled):hover,.agentCard:hover{transform:translateY(-3px);border-color:#cbc9f4;box-shadow:var(--shadow-hover)}
+.templateCard:hover:after,.agentCard:hover:after{height:100%}
+.templateIcon{width:39px;min-width:39px;height:39px;border-radius:11px;background:#efeeff;color:#5c57d3;font-size:11px}
+.templateCard strong,.agentCardHead strong{font-size:13px;color:#26354e}
+.templateCard small{font-size:10px;line-height:1.6;color:#77849a}
+.statusBadge{font-size:8px;letter-spacing:.08em;padding:5px 8px}
+.playgroundChat{padding:20px;gap:15px}
+.chatLog{padding:13px;min-height:230px;max-height:480px;border:1px solid #edf0f5;border-radius:12px;background:linear-gradient(180deg,#fafbff,#fff)}
+.chatBubble{font-size:12px;line-height:1.65;padding:12px 15px;border-radius:13px}
+.chatBubble.user{background:linear-gradient(120deg,#6864df,#514dc4);box-shadow:0 4px 10px rgba(87,84,217,.15)}
+.chatBubble.agent{background:#f0f3f8;color:#34435b}
+.chatInputRow{gap:10px}
+.chatInputRow .input{background:#fff}
+.testOutput{font-size:12px;line-height:1.75;color:#3d4b61}
+/* Admin catalog and connection panels */
+.toolCard{padding:17px;border-radius:13px;border-color:#e4e9f2;box-shadow:0 4px 14px rgba(30,45,76,.035);transition:border-color .16s,box-shadow .16s}
+.toolCard:hover{border-color:#c9c7f4;box-shadow:0 8px 20px rgba(30,45,76,.08)}
+.toolCard.isExpanded{border-color:#aaa7ef;box-shadow:0 9px 24px rgba(87,84,217,.09)}
+.toolCardHead{gap:12px}
+.toolCardBadges{gap:6px}
+.toolsPagination{color:#7b879a;font-size:11px}
+/* Sign-in: bold editorial panel, same Microsoft sign-in action */
+.signinShell{background:radial-gradient(ellipse at 90% 8%,rgba(124,119,242,.28),transparent 31%),radial-gradient(ellipse at 5% 95%,rgba(240,120,95,.13),transparent 30%),linear-gradient(135deg,#17223b 0%,#202c4a 56%,#2b315e 100%);padding:50px 22px 78px}
+.signinBackdrop span{border-color:rgba(255,255,255,.12);opacity:.6}
+.signinCard{width:min(100%,560px);padding:42px 46px 34px;border:1px solid rgba(255,255,255,.8);border-radius:20px;background:rgba(255,255,255,.97);box-shadow:0 30px 90px rgba(5,10,30,.28);backdrop-filter:blur(16px)}
+.signinBrand strong{font-size:14px;letter-spacing:.18em;color:#202c46}
+.signinBrand small{color:#8a94a8}
+.signinRule{background:#e9edf4;margin:27px 0 29px}
+.signinCard .eyebrow{color:#6864d7}
+.signinCard h1{font-family:Georgia,"Times New Roman",serif;font-size:38px;line-height:1.13;letter-spacing:-.045em;font-weight:600;color:#1d2a44}
+.signinCard h1 span{color:#625ed5}
+.signinIntro{font-size:12px;line-height:1.8;color:#718097;margin:17px 0 25px}
+.signinFeatures{gap:13px;margin-bottom:29px}
+.signinFeatures>div{gap:13px}
+.signinFeatures>div>span{min-width:33px;text-align:center;color:#625ed5;background:#efeeff;border-radius:9px;padding:9px}
+.signinFeatures strong{font-size:12px;color:#2c3952}
+.signinFeatures small{font-size:10px;color:#8490a4}
+.signinButton{border-radius:10px;padding:15px 17px;background:linear-gradient(110deg,#6864df,#514dc4);box-shadow:0 8px 17px rgba(87,84,217,.24);font-size:12px}
+.signinButton:hover:not(:disabled){background:linear-gradient(110deg,#7773ed,#5a56d2)}
+.signinFoot{font-size:10px;color:#8994a7;margin-top:20px}
+.signinFooter{color:rgba(255,255,255,.62);letter-spacing:.04em}
+/* Responsive layouts */
+@media(max-width:1000px){.side{width:220px}.content{padding:36px 28px 58px}.summaryGrid{grid-template-columns:repeat(2,minmax(0,1fr))}.resourceGrid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:760px){.top{height:68px;padding:0 20px}.layout{min-height:calc(100vh - 68px)}.side{width:200px;padding:22px 12px}.content{padding:30px 20px 46px}.pageTitle{font-size:32px}.formGrid{grid-template-columns:1fr}.field.full{grid-column:auto}.choiceGrid{grid-template-columns:repeat(2,minmax(0,1fr))}.resourceGrid{grid-template-columns:1fr}.signinCard{padding:34px 30px}.signinCard h1{font-size:33px}}
+@media(max-width:540px){.layout{display:flex;flex-direction:column}.side{width:100%;padding:9px 10px;border:0;border-bottom:1px solid rgba(255,255,255,.08);overflow-x:auto}.side:after{display:none}.sideTitle{display:none}.steps{display:flex;min-width:max-content;gap:4px}.step{min-height:36px;padding:8px 10px}.step.active:after{display:none}.step strong{font-size:10px}.step span{display:none}.side .sideTitle[style]{display:none}.top{height:64px;padding:0 14px}.top:after{width:130px}.brand{gap:9px}.logo{width:35px;height:35px}.brand b{font-size:12px}.brand small{font-size:9px}.top>.btn{padding:8px 10px;font-size:10px}.content{padding:27px 15px 38px}.pageTitle{font-size:29px}.pageIntro{font-size:12px;margin-bottom:22px}.card{padding:17px}.choiceGrid{grid-template-columns:1fr}.choiceCard{min-height:unset}.summaryGrid{grid-template-columns:1fr 1fr}.resourceGrid{grid-template-columns:1fr}.pageActions{align-items:stretch;flex-wrap:wrap}.pageActions .btn{flex:1}.pageActions .btn.primary{margin-left:0}.compilePanel{align-items:flex-start;flex-wrap:wrap}.compilePanel .btn{width:100%}.chatInputRow{flex-wrap:wrap}.chatInputRow .input{min-width:0}.chatInputRow .btn{min-width:75px}.signinShell{padding:25px 14px 65px}.signinCard{padding:28px 21px}.signinCard h1{font-size:29px}.signinIntro{font-size:11px}.signinFooter{font-size:9px}}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;scroll-behavior:auto!important;transition-duration:.01ms!important}}
