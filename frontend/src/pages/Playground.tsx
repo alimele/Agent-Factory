@@ -47,7 +47,7 @@ export default function Playground() {
   }
 
   return (
-    <section className="page">
+    <section className="page page-playground">
       <p className="eyebrow">PLAYGROUND</p>
       <h1 className="pageTitle">Talk to any of your agents</h1>
       <p className="pageIntro">Every development or published agent you own shows up here — not just the one you just built.</p>

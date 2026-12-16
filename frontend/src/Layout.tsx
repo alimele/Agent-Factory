@@ -49,7 +49,7 @@ export default function Layout() {
         <button className="btn" onClick={() => instance.logoutRedirect()}>Sign out</button>
       </header>
       <div className="layout">
-        <nav className="side">
+        <nav className="side" aria-label="Main navigation">
           <div className="sideTitle">Agent Factory</div>
           <div className="steps">
             {pages.map((p) => {

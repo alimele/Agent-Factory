@@ -188,7 +188,7 @@ export default function AdminKnowledgeSources() {
 
   if (accessDenied) {
     return (
-      <section className="page">
+      <section className="page page-admin-knowledge">
         <p className="eyebrow">CATALOG ADMIN</p>
         <h1 className="pageTitle">Knowledge sources</h1>
         <div className="notice errorNotice">

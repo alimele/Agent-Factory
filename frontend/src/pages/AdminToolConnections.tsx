@@ -1,4 +1,4 @@
-import { useEffect, useState, FormEvent } from "react";
+import { useEffect, useState, FormEvent, useRef } from "react";
 import { useMsal } from "@azure/msal-react";
 import {
   AdminToolSummary,
@@ -43,11 +43,16 @@ function ConnectToolPanel({
   onConnected: () => void;
 }) {
   const { instance } = useMsal();
+  const panelRef = useRef<HTMLFormElement>(null);
   const [fields, setFields] = useState<ToolConnectionField[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [values, setValues] = useState<Record<string, string>>({});
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+
+  useEffect(() => {
+    panelRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -86,13 +91,11 @@ function ConnectToolPanel({
   }
 
   return (
-    <form className="card formCard" onSubmit={handleSubmit} style={{ marginTop: 12 }}>
-      <div className="sectionTitle">Connect "{tool.displayName}" for {department}</div>
-      <p className="fieldHint">
-        {AUTH_MODE_LABELS[tool.authMode] ?? tool.authMode} — this creates one Foundry connection shared by
-        every {department} user of this tool. Other departments using the same tool need their own —
-        this won't affect them.
-      </p>
+    <form ref={panelRef} className="card formCard connectPanel" onSubmit={handleSubmit}>
+      <div className="connectPanelHeader">
+        <div><span className="connectKicker">CONNECTION SETUP</span><div className="sectionTitle">{tool.displayName}</div><p className="fieldHint">Connect for <strong>{department}</strong> · {AUTH_MODE_LABELS[tool.authMode] ?? tool.authMode}</p></div>
+        <button className="btn closeButton" type="button" onClick={onClose} aria-label="Close connection form">✕</button>
+      </div>
 
       {loadError && <div className="notice errorNotice">{loadError}</div>}
 
@@ -205,10 +208,7 @@ export default function AdminToolConnections() {
     <section className="page">
       <p className="eyebrow">CATALOG ADMIN</p>
       <h1 className="pageTitle">Tool connections</h1>
-      <p className="pageIntro">
-        Every tool's authentication is one connection per department, created once here — never something end
-        users set up themselves. "No authentication" and "Custom header" tools need nothing at all.
-      </p>
+      <p className="pageIntro">Manage approved tools and their department connections.</p>
 
       {loading && (
         <div className="card" style={{ textAlign: "center", padding: 35 }}>
@@ -220,15 +220,16 @@ export default function AdminToolConnections() {
 
       {!loading && !error && (
         <>
-          <div className="sectionTitle" style={{ marginTop: 10 }}>
-            Pending requests {requests.length > 0 && `(${requests.length})`}
+          <div className="adminSectionHead">
+            <div className="sectionTitle">Pending requests</div>
+            {requests.length > 0 && <span className="countBadge">{requests.length}</span>}
           </div>
           <PendingRequests
             requests={requests}
             onPickUp={(toolId, department) => setConnecting({ toolId, department })}
           />
 
-          <div className="sectionTitle" style={{ marginTop: 28 }}>All tools</div>
+          <div className="adminSectionHead toolsSectionHead"><div className="sectionTitle">All tools</div><span className="countBadge">{tools.length}</span></div>
           {tools.length === 0 && (
             <div className="emptyState"><strong>No tools found in API Center.</strong></div>
           )}
@@ -239,8 +240,8 @@ export default function AdminToolConnections() {
                 const toolNeedsConnection = needsConnection(t.authMode);
                 const depts = t.department.length > 0 ? t.department : [];
                 return (
-                  <div key={t.id}>
-                    <div className="row">
+                  <div key={t.id} className="adminToolGroup">
+                    <div className="row adminToolRow">
                       <div className="rowMain">
                         <b>{t.displayName}</b>
                         <small>
@@ -261,9 +262,9 @@ export default function AdminToolConnections() {
                       const status = t.connections[dept];
                       const isConnecting = connecting?.toolId === t.id && connecting.department === dept;
                       return (
-                        <div key={dept}>
-                          <div className="row" style={{ marginLeft: 36, background: "#fafbfc" }}>
-                            <div className="rowMain">
+                        <div key={dept} className="departmentConnection">
+                          <div className="row departmentRow">
+                            <div className="rowMain deptName">
                               <small>{dept}</small>
                             </div>
                             <span className={`pill ${status?.configured ? "green" : "amber"}`}>

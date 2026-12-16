@@ -142,7 +142,7 @@ export default function AdminAgentTemplates() {
 
   if (accessDenied) {
     return (
-      <section className="page">
+      <section className="page page-admin-templates">
         <p className="eyebrow">CATALOG ADMIN</p>
         <h1 className="pageTitle">Agent templates</h1>
         <div className="notice errorNotice">

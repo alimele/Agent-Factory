@@ -34,7 +34,7 @@ export default function MyAgents() {
   }
 
   return (
-    <section className="page">
+    <section className="page page-agents">
       <div className="sectionHeading">
         <div>
           <p className="eyebrow">MY AGENTS</p>

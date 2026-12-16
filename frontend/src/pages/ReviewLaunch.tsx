@@ -30,7 +30,7 @@ export default function ReviewLaunch() {
 
   if (!coreDraft) {
     return (
-      <section className="page">
+      <section className="page page-review">
         <h1 className="pageTitle">Review &amp; Launch</h1>
         <div className="notice">Start a new agent, or open a draft from My Agents, first.</div>
         <button className="btn primary" onClick={() => navigate("/start")}>Back to Start</button>

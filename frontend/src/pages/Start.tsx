@@ -99,7 +99,7 @@ export default function Start() {
   }, {});
 
   return (
-    <section className="page">
+    <section className="page page-start">
       <p className="eyebrow">NEW AGENT</p>
       <h1 className="pageTitle">What would you like to automate?</h1>
       <p className="pageIntro">
